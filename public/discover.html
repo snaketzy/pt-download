@@ -116,7 +116,7 @@
 <body>
 <header>
   <h1>PT-Download <b>·</b> 发现</h1>
-  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查 · 候选可点击下发到 qBittorrent</span>
+  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可点击下发到 qBittorrent</span>
 </header>
 <nav class="tabs" id="tabs"></nav>
 <main id="main"></main>
@@ -169,6 +169,7 @@ function panelHTML(tab) {
     '<section class="tabpanel" data-key="' + tab.key + '">' +
     '<div class="toolbar">' + filterHTML[tab.key] +
     '<div class="field"><label>每片条数</label><input class="f-perTitle" type="number" value="8" min="1" max="100"></div>' +
+    '<div class="field"><label>最多页数</label><input class="f-maxPages" type="number" value="3" min="1" max="20"></div>' +
     '<div class="field"><label>最小做种</label><input class="f-minSeeders" type="number" value="1" min="0"></div>' +
     '<button class="run">开始搜索</button>' +
     '</div>' +
@@ -281,9 +282,10 @@ function filmHTML(f) {
   const primary = f.englishTitle || f.chineseTitle || f.imdb;
   const secondary = f.chineseTitle && f.chineseTitle !== primary ? f.chineseTitle : '';
   const meta = [f.releaseYear || '—', f.imdb].join(' · ');
+  const via = f.matchedVia === 'keyword' ? '<span class="badge cn" style="margin-right:6px">关键词兜底</span>' : '';
   const cnt = f.error
     ? '<span style="color:var(--err)">错误</span>'
-    : '<b>' + f.candidateCount + '</b> 个候选';
+    : via + '<b>' + f.candidateCount + '</b> 个候选';
   const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '');
   const body = f.error
     ? '<div class="errmsg">⚠︎ ' + esc(f.error) + '</div>'
@@ -425,6 +427,7 @@ async function runSearch(key) {
   panel.querySelector('.barFill').style.width = '0';
 
   const perTitle = +panel.querySelector('.f-perTitle').value || 8;
+  const maxPages = +panel.querySelector('.f-maxPages').value || 1;
   const minSeeders = +panel.querySelector('.f-minSeeders').value || 0;
 
   const t0 = Date.now();
@@ -435,7 +438,7 @@ async function runSearch(key) {
   let total = 1;
   try {
     for (;;) {
-      const data = await postJSON('/api/discover/search', { source, limit: 8, offset, perTitle, minSeeders });
+      const data = await postJSON('/api/discover/search', { source, limit: 8, offset, perTitle, maxPages, minSeeders });
       if (!data.ok) throw new Error(data.error || '未知错误');
       total = data.total;
       st.acc.push(...data.results);

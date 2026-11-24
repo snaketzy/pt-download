@@ -273,6 +273,53 @@ async function listRatingTitles(source) {
   return rows.map(toTitleItem);
 }
 
+// 从片单条目推导「片名关键词」，用于 IMDb 反查无命中时的兜底搜索。
+// 优先英文名（M-Team 种子名多为英文），其次中文名。raw_filename 形如：
+//   【奥斯卡最佳影片】The Godfather (1972) / 【待收录】Inception (2010)
+function deriveKeywords({ rawFilename, chineseTitle } = {}) {
+  const out = [];
+  const en = String(rawFilename || '')
+    .replace(/^【[^】]*】/, '')
+    .replace(/\s*\((?:18|19|20)\d{2}\)\s*$/, '')
+    .trim();
+  if (en) out.push(en);
+  const zh = String(chineseTitle || '').trim();
+  if (zh && zh !== en) out.push(zh);
+  return out;
+}
+
+// 按同一条件翻页取候选，返回过滤后的候选与「未过滤的原始命中数」。
+// rawCount 用于判定是否触发片名兜底：仅当 IMDb 一条都没搜到才兜底。
+async function collectCandidates(gate, query, { perTitle, maxPages, minSeeders }) {
+  const candidates = [];
+  let rawCount = 0;
+  const pages = Math.max(1, Number(maxPages) || 1);
+  for (let page = 1; page <= pages; page += 1) {
+    const pageRes = await gatedRetry(gate, () =>
+      mteamSearch({ ...query, pageNumber: page, pageSize: perTitle }),
+    );
+    rawCount += pageRes.items.length;
+    for (const item of pageRes.items) {
+      const norm = normalizeTorrent(item);
+      if (norm.seeders >= minSeeders) candidates.push(norm);
+    }
+    if (pageRes.items.length === 0 || page >= pageRes.totalPages) break;
+  }
+  return { candidates, rawCount };
+}
+
+// 单部影片取候选：先按 IMDb 反查；一条都没命中时，用片名关键词兜底重搜。
+async function searchOneTitle(gate, t, opts) {
+  const imdbHit = await collectCandidates(gate, { imdb: t.imdb }, opts);
+  if (imdbHit.rawCount > 0) return { candidates: imdbHit.candidates, matchedVia: 'imdb' };
+
+  for (const keyword of deriveKeywords(t)) {
+    const kw = await collectCandidates(gate, { keyword }, opts);
+    if (kw.rawCount > 0) return { candidates: kw.candidates, matchedVia: 'keyword' };
+  }
+  return { candidates: [], matchedVia: 'imdb' };
+}
+
 // 逐条搜索并聚合。支持 limit/offset 分批，便于前端渐进渲染。
 export async function searchBySource({
   source = { type: 'award' },
@@ -300,18 +347,8 @@ export async function searchBySource({
     };
 
     try {
-      const candidates = [];
-      for (let page = 1; page <= Math.max(1, maxPages); page += 1) {
-        const pageRes = await gatedRetry(gate, () =>
-          mteamSearch({ imdb: t.imdb, pageNumber: page, pageSize: perTitle }),
-        );
-        for (const item of pageRes.items) {
-          const norm = normalizeTorrent(item);
-          if (norm.seeders >= minSeeders) candidates.push(norm);
-        }
-        if (page >= pageRes.totalPages) break;
-      }
-      return { ...base, found: candidates.length > 0, candidateCount: candidates.length, candidates };
+      const { candidates, matchedVia } = await searchOneTitle(gate, t, { perTitle, maxPages, minSeeders });
+      return { ...base, found: candidates.length > 0, candidateCount: candidates.length, candidates, matchedVia };
     } catch (err) {
       return { ...base, found: false, candidateCount: 0, candidates: [], error: err.message };
     }
