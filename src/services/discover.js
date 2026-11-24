@@ -8,6 +8,20 @@ import * as qb from './qbittorrent.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// 评分来源 → 索引表评分列白名单（严禁拼接用户输入，只允许这三列）。
+const RATING_COLS = { imdb: 'rating_imdb', tmdb: 'rating_tmdb', metascore: 'rating_metascore' };
+
+// 统一片单项形态：{ imdb, chineseTitle, englishTitle, releaseYear, rawFilename }
+function toTitleItem(r) {
+  return {
+    imdb: r.imdb_id,
+    chineseTitle: r.chinese_title ?? null,
+    englishTitle: r.english_title ?? null,
+    releaseYear: r.release_year ?? null,
+    rawFilename: r.raw_filename ?? null,
+  };
+}
+
 // M-Team 搜索接口风控很严（code 4「請求過於頻繁」，恢复窗口可达数十秒）。
 // 固定间隔治不了：撞限流时把全局间隔翻倍，成功时缓慢回收，自适应逼近可持续速率。
 function createGate(initialMs) {
@@ -114,13 +128,154 @@ export async function listFacets() {
     award.statuses.push({ value: r.award_status, count: Number(r.c) });
   }
 
-  return { ok: true, awards: [...byAward.values()].sort((a, b) => b.count - a.count) };
+  // 年份 → 计数（供「按年份」Tab 选择默认区间），取自索引表。
+  const [yearRows] = await mdoPool.query(
+    'SELECT release_year AS y, COUNT(*) AS c FROM movie_discover_index ' +
+      'WHERE release_year IS NOT NULL GROUP BY release_year ORDER BY release_year DESC',
+  );
+  const years = yearRows.map((r) => ({ year: Number(r.y), count: Number(r.c) }));
+
+  // 各评分来源的 min/max（供「按评分」Tab 参考），取自索引表。
+  const [rangeRows] = await mdoPool.query(
+    'SELECT MIN(rating_imdb) AS imn, MAX(rating_imdb) AS imx, ' +
+      'MIN(rating_tmdb) AS tmn, MAX(rating_tmdb) AS tmx, ' +
+      'MIN(rating_metascore) AS mmn, MAX(rating_metascore) AS mmx FROM movie_discover_index',
+  );
+  const row = rangeRows[0] ?? {};
+  const toRange = (min, max) => ({
+    min: min == null ? null : Number(min),
+    max: max == null ? null : Number(max),
+  });
+  const ratingRange = {
+    imdb: toRange(row.imn, row.imx),
+    tmdb: toRange(row.tmn, row.tmx),
+    metascore: toRange(row.mmn, row.mmx),
+  };
+
+  return {
+    ok: true,
+    awards: [...byAward.values()].sort((a, b) => b.count - a.count),
+    years,
+    ratingRange,
+  };
+}
+
+// 演职员自动补全：从 movie_discover_credit 去重取中英姓名 + 出现次数。
+// 去重键 COALESCE(person_name_en, person_name)；q 为空返回出现最多的 Top N。
+export async function listPeople({ role = 'director', q = '', limit = 20 } = {}) {
+  if (!mdoEnabled()) throw new Error('MDO_DB_HOST / MDO_DB_USER / MDO_DB_NAME 未配置');
+
+  const department = role === 'actor' ? 'Acting' : 'Directing';
+  const lim = Math.max(1, Math.min(Number.parseInt(limit, 10) || 20, 100));
+  const kw = String(q ?? '').trim();
+
+  let where = 'WHERE department = ?';
+  const params = [department];
+  if (kw) {
+    where += ' AND (person_name LIKE ? OR person_name_en LIKE ?)';
+    params.push(`%${kw}%`, `%${kw}%`);
+  }
+
+  const [rows] = await mdoPool.query(
+    'SELECT COALESCE(person_name_en, person_name) AS k, MAX(person_name) AS name, ' +
+      `MAX(person_name_en) AS name_en, COUNT(*) AS c FROM movie_discover_credit ${where} ` +
+      'GROUP BY k ORDER BY c DESC LIMIT ?',
+    [...params, lim],
+  );
+
+  return {
+    ok: true,
+    people: rows.map((r) => ({ name: r.name ?? null, nameEn: r.name_en ?? null, count: Number(r.c) })),
+  };
+}
+
+// 按 source 取片单（统一形态），5 个 Tab 复用同一条下游流水线（M-Team 反查 → 聚合 → 下发）。
+export async function listTitlesBySource(source = {}) {
+  if (!mdoEnabled()) throw new Error('MDO_DB_HOST / MDO_DB_USER / MDO_DB_NAME 未配置');
+
+  const type = source.type ?? 'award';
+  switch (type) {
+    case 'award':
+      return listAwardTitles({ award: source.award, status: source.status });
+    case 'director':
+      return listPersonTitles('Directing', source);
+    case 'actor':
+      return listPersonTitles('Acting', source);
+    case 'year':
+      return listYearTitles(source);
+    case 'rating':
+      return listRatingTitles(source);
+    default:
+      throw new Error(`未知的 source.type: ${type}`);
+  }
+}
+
+// 导演 / 演员：movie_discover_index 关联 movie_discover_credit，按 department 过滤并匹配中英姓名。
+async function listPersonTitles(department, source) {
+  const person = String(source.person ?? '').trim();
+  if (!person) throw new Error(department === 'Directing' ? '请输入导演姓名' : '请输入演员姓名');
+
+  const like = `%${person}%`;
+  const params = [department, like, like];
+  let sql =
+    'SELECT i.imdb_id, i.chinese_title, i.english_title, i.release_year ' +
+    'FROM movie_discover_index i JOIN movie_discover_credit c ON c.index_id = i.id ' +
+    'WHERE c.department = ? AND (c.person_name LIKE ? OR c.person_name_en LIKE ?) ';
+
+  const character = String(source.character ?? '').trim();
+  if (department === 'Acting' && character) {
+    sql += 'AND c.character LIKE ? ';
+    params.push(`%${character}%`);
+  }
+
+  sql +=
+    "AND i.imdb_id IS NOT NULL AND i.imdb_id <> '' GROUP BY i.imdb_id ORDER BY i.release_year ASC";
+
+  const [rows] = await mdoPool.query(sql, params);
+  return rows.map(toTitleItem);
+}
+
+// 年份：release_year BETWEEN from AND to（端点含），自动纠正顺序。取自索引表。
+async function listYearTitles(source) {
+  let from = Number.parseInt(source.yearFrom, 10);
+  let to = Number.parseInt(source.yearTo, 10);
+  if (!Number.isFinite(from) && !Number.isFinite(to)) throw new Error('请输入年份区间');
+  if (!Number.isFinite(from)) from = to;
+  if (!Number.isFinite(to)) to = from;
+  if (from > to) [from, to] = [to, from];
+
+  const [rows] = await mdoPool.query(
+    'SELECT imdb_id, chinese_title, english_title, release_year FROM movie_discover_index ' +
+      "WHERE release_year BETWEEN ? AND ? AND imdb_id IS NOT NULL AND imdb_id <> '' " +
+      'ORDER BY release_year ASC',
+    [from, to],
+  );
+  return rows.map(toTitleItem);
+}
+
+// 评分：来源经白名单映射到列名（严禁拼接用户输入），分值区间过滤。取自索引表。
+async function listRatingTitles(source) {
+  const col = RATING_COLS[source.ratingSource ?? 'imdb'];
+  if (!col) throw new Error(`不支持的评分来源: ${source.ratingSource}`);
+
+  let min = Number.parseFloat(source.ratingMin);
+  let max = Number.parseFloat(source.ratingMax);
+  if (!Number.isFinite(min)) min = 0;
+  if (!Number.isFinite(max)) max = 100;
+  if (min > max) [min, max] = [max, min];
+
+  const [rows] = await mdoPool.query(
+    'SELECT imdb_id, chinese_title, english_title, release_year FROM movie_discover_index ' +
+      `WHERE ${col} BETWEEN ? AND ? AND imdb_id IS NOT NULL AND imdb_id <> '' ` +
+      'ORDER BY release_year ASC',
+    [min, max],
+  );
+  return rows.map(toTitleItem);
 }
 
 // 逐条搜索并聚合。支持 limit/offset 分批，便于前端渐进渲染。
-export async function searchAwardWinners({
-  award = '奥斯卡',
-  status = '获奖',
+export async function searchBySource({
+  source = { type: 'award' },
   limit = null,
   offset = 0,
   perTitle = 8,
@@ -129,7 +284,8 @@ export async function searchAwardWinners({
   concurrency = 1,
   minIntervalMs = 1200,
 } = {}) {
-  const all = await listAwardTitles({ award, status });
+  const sourceType = source.type ?? 'award';
+  const all = await listTitlesBySource(source);
   const batch = all.slice(offset, limit == null ? all.length : offset + Number(limit));
 
   const gate = createGate(minIntervalMs);
@@ -137,8 +293,10 @@ export async function searchAwardWinners({
     const base = {
       imdb: t.imdb,
       chineseTitle: t.chineseTitle,
+      englishTitle: t.englishTitle,
       releaseYear: t.releaseYear,
       rawFilename: t.rawFilename,
+      sourceType,
     };
 
     try {
@@ -162,8 +320,9 @@ export async function searchAwardWinners({
   return {
     ok: true,
     provider: 'mteam',
-    award,
-    status,
+    sourceType,
+    award: sourceType === 'award' ? source.award ?? '奥斯卡' : null,
+    status: sourceType === 'award' ? source.status ?? '获奖' : null,
     total: all.length,
     offset,
     count: batch.length,
@@ -174,6 +333,11 @@ export async function searchAwardWinners({
     totalCandidates: results.reduce((sum, r) => sum + r.candidateCount, 0),
     results,
   };
+}
+
+// 兼容旧调用：奖项 Tab 的薄封装。
+export async function searchAwardWinners({ award = '奥斯卡', status = '获奖', ...rest } = {}) {
+  return searchBySource({ ...rest, source: { type: 'award', award, status } });
 }
 
 // qB 对「URL 抓取失败」也会返回 "Ok."，且会按种子内部名重命名任务，无法靠添加返回值确认。
