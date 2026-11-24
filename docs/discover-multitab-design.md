@@ -1,0 +1,300 @@
+# Discover 多 Tab 搜索 · 方案设计
+
+> 项目：`pt-download`（搜索/下发端） + `moive-database-op`（片库/元数据端，下称 mdo）
+> 状态：**待评审**（评审通过后再进入实现）
+> 关联页面：`GET /discover`
+> 修订：v2 —— 数据源由「扩充 `movies`」改为「独立索引表」（`movies` 是已入库影片库，禁止写入未入库影片）
+
+---
+
+## 1. 背景与目标
+
+### 1.1 背景
+`/discover` 目前是单 tab 页：只能「按奖项」从 mdo 片单取一批影片，再逐部到 M-Team 按 IMDb 反查候选种子，人工挑种子下发 qB。
+
+### 1.2 目标
+把 `/discover` 改成**多 Tab** 结构，新增按「导演 / 演员 / 年份 / 评分」四种方式构造片单：
+
+| # | Tab | 片源过滤 | 状态 |
+|---|---|---|---|
+| 1 | 按奖项搜索 | `movie_info_reference` 的 `award_list` + `award_status` | 现状保留 |
+| 2 | 按导演搜索 | 索引表的导演姓名 | 新增 |
+| 3 | 按演员搜索 | 索引表的演员姓名（可选角色名） | 新增 |
+| 4 | 按年份搜索 | 索引表的 `release_year` 区间 | 新增 |
+| 5 | 按评分搜索 | 索引表的 IMDb / TMDB / Metascore 分值区间 | 新增 |
+
+### 1.3 核心原则
+5 个 Tab **共用同一条流水线**：
+```
+[Tab 过滤条件] → 取出一批影片(含 imdb_id) → M-Team 按 IMDb 反查 → 聚合候选卡片 → 人工点选下发 qB
+```
+差异只在「第一步怎么取片单」。因此改造重点是**把取片单抽象成可插拔的 source**，其余（限流门、聚合、卡片、下发）完全复用。
+
+---
+
+## 2. 现状
+
+### 2.1 pt-download 侧
+| 环节 | 文件 |
+|---|---|
+| 页面 | [public/discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html) |
+| 路由 | [src/routes/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js) |
+| 业务 | [src/services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js) |
+| M-Team 客户端 | [src/sites/mteam.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/sites/mteam.js) |
+| mdo 只读连接 | [src/db/mdo.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/db/mdo.js) |
+
+现有能力：
+- `GET /api/discover/facets`：返回 `award_list → award_status` 两级选项（含计数）。
+- `POST /api/discover/search`：`{ award, status, limit, offset, perTitle, maxPages, minSeeders, concurrency, minIntervalMs }` → 逐部 M-Team 反查并聚合。
+- `POST /api/discover/download`：单个候选 → M-Team `genDlToken` 签名直链 → qB → 落 `downloads`。
+- 已内置：M-Team 自适应限流门（`code 4` 触发退避，成功按 0.85 回收）、并发闸、分批分页渲染。
+
+### 2.2 mdo 侧数据现状（实测）
+| 表 | 行数 | 性质 |
+|---|---|---|
+| `movie_info_reference`（奖项片单/采集对照表） | 1189 行 / **1105 个 imdb** | 待采集清单（含 downloaded/collected/…/uploaded 流程列 + award_list） |
+| `movies`（**已入库影片库**） | **109** | 真实入库影片（含 play_url / HLS / media_scanned_at / 上下架状态） |
+| `movie_credits` | 2509（仅关联上面 109 部） | 已入库影片的演职员 |
+| `people` | 9033 | 影人档案 |
+| `movie_ratings` | 0（空） | 暂未使用 |
+
+> **关键语义**：`movies` 代表「已经入库、可播放」的影片，属于运营库；未入库影片**不得**写入 `movies`。
+> 目前只有 109 部已入库影片带有演职员/评分数据。
+
+---
+
+## 3. 数据缺口分析（关键前置）
+
+| Tab | 依赖字段 | 现状数据 | 可用性 |
+|---|---|---|---|
+| 按奖项 | imdb + 片名 + 年份 | `movie_info_reference` 1105 部 | ✅ 可用 |
+| 按导演 | imdb + 导演 | 仅 `movies` 的 109 部 | ⚠️ 规模不足 |
+| 按演员 | imdb + 演员 | 仅 `movies` 的 109 部 | ⚠️ 规模不足 |
+| 按年份 | imdb + release_year | 仅 `movies` 的 109 部 | ⚠️ 规模不足 |
+| 按评分 | imdb + rating_* | 仅 `movies` 107 部 | ⚠️ 规模不足 |
+
+**结论**：导演/演员/年份/评分所需字段只有已入库的 109 部影片具备，规模太小。
+**但不允许**通过向 `movies` 灌入未入库影片来补齐（那会破坏「已入库」语义、污染运营库与后台统计）。
+→ **正确做法：在 mdo 新建「独立索引表」承载待采集影片的检索数据，与 `movies` 完全隔离；采集数据只写索引表，pt-download 只读索引表。**
+
+---
+
+## 4. 前置任务：mdo 建立独立索引表并填充
+
+### 4.1 目标
+在 mdo 新增两张**只读检索用索引表**，由采集脚本从奖项片单出发、经 TMDB/OMDb 补全后写入；**全程不触碰 `movies` / `movie_credits`**。
+
+### 4.2 表结构（新增）
+```sql
+-- 影片级索引
+CREATE TABLE IF NOT EXISTS movie_discover_index (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  imdb_id VARCHAR(16) NOT NULL,
+  tmdb_id INT DEFAULT NULL,
+  chinese_title VARCHAR(255) DEFAULT NULL,
+  english_title VARCHAR(512) DEFAULT NULL,
+  original_title VARCHAR(512) DEFAULT NULL,
+  release_year SMALLINT UNSIGNED DEFAULT NULL,
+  runtime SMALLINT UNSIGNED DEFAULT NULL,
+  rating_imdb DECIMAL(3,1) DEFAULT NULL,
+  rating_imdb_votes INT UNSIGNED DEFAULT NULL,
+  rating_tmdb DECIMAL(3,1) DEFAULT NULL,
+  rating_metascore TINYINT DEFAULT NULL,
+  poster_url VARCHAR(1024) DEFAULT NULL,
+  award_list VARCHAR(64) DEFAULT NULL,
+  award_status VARCHAR(16) DEFAULT NULL,
+  source VARCHAR(32) NOT NULL DEFAULT 'award',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_discover_imdb (imdb_id),
+  KEY idx_discover_year (release_year),
+  KEY idx_discover_rating (rating_imdb)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 演职员索引（供按导演/演员检索）
+CREATE TABLE IF NOT EXISTS movie_discover_credit (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  index_id INT UNSIGNED NOT NULL,
+  person_name VARCHAR(255) DEFAULT NULL,
+  person_name_en VARCHAR(255) DEFAULT NULL,
+  department VARCHAR(32) NOT NULL,        -- Directing / Writing / Acting
+  job VARCHAR(64) NOT NULL,               -- Director / Writer / Actor
+  character VARCHAR(255) DEFAULT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (id),
+  KEY idx_discover_credit_index (index_id),
+  KEY idx_discover_credit_dept_name (department, person_name_en)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+### 4.3 采集脚本（新增）
+mdo 新增 `apps/api/src/scripts/discover-index-enrich.ts`（挂 `db:enrich:discover`）：
+```
+输入：movie_info_reference 中 imdb_id 非空的去重记录（~1105）
+对每条：
+  1. findByImdbId(imdb) → tmdb_id（无映射则用「中文名+年份」回退，取 TMDB 回传真实 imdb）
+  2. getMovieDetail(tmdb_id)（含 credits）+ getOmdbByImdbId(imdb)
+  3. upsert 进 movie_discover_index（影片级）+ movie_discover_credit（导演/编剧/演员）
+  4. 中文名以 findReferenceChineseTitle 为准
+```
+工程要求：
+- **幂等**：`movie_discover_index.imdb_id` 唯一键 upsert；credits 先按 `index_id` 清后写，保证不重复。
+- **并发/限流/断点续跑**：同前（p-limit 4 + 抖动 + 每 N 条进度）。
+- **某条失败记 skipped 继续**。
+- 结束 `closePool()`。
+- **删除原 `movie-enrich-batch.ts`**（写入 `movies` 的旧脚本，避免误用）。
+
+### 4.4 迁移
+- `apps/api/src/db/schema.sql` 增加上述两张表。
+- 提供 `db-migrate` 可执行的建表迁移（IF NOT EXISTS）。
+
+### 4.5 交付物与验收
+- [ ] `movie_discover_index` ≥ 1000 行；`release_year` 覆盖广泛。
+- [ ] `movie_discover_credit` 中 `department='Directing'` 覆盖 ≥ 900 部、`'Acting'` 覆盖 ≥ 800 部。
+- [ ] `rating_imdb` 非空 ≥ 800 部。
+- [ ] **`movies` 行数仍为 109（未被改动）**。
+- [ ] 重复执行脚本不产生重复行。
+
+> 本任务在 mdo worktree 执行，完成后 pt-download 侧才进入第 5~7 节实现。
+
+---
+
+## 5. 功能设计（多 Tab）
+
+### 5.1 Tab 与过滤条件
+| Tab | 过滤控件 | 说明 |
+|---|---|---|
+| 按奖项 | 奖项下拉 + 结果下拉 | 沿用现状（`movie_info_reference`） |
+| 按导演 | 导演姓名输入框（自动补全） | 匹配 `movie_discover_credit.department='Directing'` 的中英姓名 |
+| 按演员 | 演员姓名输入框（自动补全）+ 可选角色名 | `department='Acting'`，角色名匹配 `character` |
+| 按年份 | 起始年 / 结束年 | `release_year BETWEEN from AND to`，默认近 10 年 |
+| 按评分 | 来源下拉（IMDb/TMDB/Metascore）+ 最低/最高分 | `rating_x BETWEEN min AND max`，默认 IMDb ≥ 7.0 |
+
+### 5.2 共用区域（跨 Tab 一致）
+- 搜索按钮、进度条与限流间隔展示。
+- 统计 chips（已搜 / 命中 / 无候选 / 报错 / 候选合计）。
+- 工具栏：仅显示有候选、排序（年份 / 候选数 / 最热做种）、全部展开。
+- 结果卡片 + 候选卡片 + 单个「下载」下发。
+- 所有 Tab 切换**不重新请求**，各自结果缓存于内存，切回即恢复。
+
+### 5.3 交互规范
+- **导演/演员输入**：关键词 + 自动补全（来源 `movie_discover_credit` 去重中英姓名，带出现次数）。
+- **标题显示**：英文名在上（大字）、中文名在下（小一号）；无中文名只显英文。
+- **固定视口**：整页不滚动；滚动区域限定在「工具栏 ↔ 结果列表」之间。
+- 重新搜索后结果区**自动回到顶部**。
+
+---
+
+## 6. 后端接口设计（pt-download）
+
+### 6.1 代码结构改造
+在 [services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js) 中把「取片单」抽象成 source：
+
+```js
+// 统一片单项形态
+// { imdb, chineseTitle, englishTitle, releaseYear, rawFilename, sourceType }
+
+async function listTitlesBySource(source)              // 按 source 取片单
+export async function searchBySource({ source, ... })  // 复用限流门/并发/聚合
+```
+
+`listTitlesBySource` 的 `source.type` 与 SQL（**仅 award 查 `movie_info_reference`，其余查索引表**）：
+
+```sql
+-- award（现状）
+SELECT raw_filename, imdb_id, chinese_title, release_year
+FROM movie_info_reference
+WHERE award_list = ? AND award_status = ? AND imdb_id <> ''
+
+-- director
+SELECT i.imdb_id, i.chinese_title, i.english_title, i.release_year
+FROM movie_discover_index i JOIN movie_discover_credit c ON c.index_id = i.id
+WHERE c.department = 'Directing'
+  AND (c.person_name LIKE ? OR c.person_name_en LIKE ?)
+GROUP BY i.imdb_id
+
+-- actor（可选叠加 character）
+SELECT i.imdb_id, i.chinese_title, i.english_title, i.release_year
+FROM movie_discover_index i JOIN movie_discover_credit c ON c.index_id = i.id
+WHERE c.department = 'Acting'
+  AND (c.person_name LIKE ? OR c.person_name_en LIKE ?)
+  [AND c.character LIKE ?]
+GROUP BY i.imdb_id
+
+-- year
+SELECT imdb_id, chinese_title, english_title, release_year
+FROM movie_discover_index WHERE release_year BETWEEN ? AND ?
+
+-- rating（ratingCol ∈ rating_imdb|rating_tmdb|rating_metascore，白名单校验防注入）
+SELECT imdb_id, chinese_title, english_title, release_year
+FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
+```
+
+### 6.2 接口清单
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/discover/facets` | **扩展**：保留 `awards`；新增 `years`、`ratingRange` |
+| GET | `/api/discover/people` | **新增**：`?role=director\|actor&q=&limit=` → `[{ name, nameEn, count }]`（读 `movie_discover_credit`） |
+| POST | `/api/discover/search` | **扩展**：body 增加 `source` |
+| POST | `/api/discover/download` | 不变 |
+
+### 6.3 `/api/discover/search` 契约
+请求：
+```jsonc
+{
+  "source": { "type": "award",    "award": "奥斯卡", "status": "获奖" },
+  // 或 { "type": "director", "person": "Christopher Nolan" }
+  // 或 { "type": "actor",    "person": "Tom Hanks", "character": "" }
+  // 或 { "type": "year",     "yearFrom": 2015, "yearTo": 2024 }
+  // 或 { "type": "rating",   "ratingSource": "imdb", "ratingMin": 7, "ratingMax": 10 }
+  "limit": 8, "offset": 0, "perTitle": 8, "maxPages": 1,
+  "minSeeders": 0, "concurrency": 1, "minIntervalMs": 1200
+}
+```
+响应：保持现有结构，`results[]` 增加 `sourceType`。
+
+---
+
+## 7. 前端设计
+（同 v1，无变化：5 Tab + 固定视口 + 导演/演员自动补全 + 英文主/中文次标题 + 复用现有卡片与下发。）
+
+---
+
+## 8. 验收标准
+- [ ] `/discover` 5 个 Tab 可切换、各自保留状态。
+- [ ] 「按奖项」与现状一致（回归无退化）。
+- [ ] 导演/演员/年份/评分四个 Tab 能正确过滤，并真实打通 M-Team 反查与下发。
+- [ ] `/api/discover/people` 自动补全可用。
+- [ ] 整页不滚动，切 Tab / 重搜后回到顶部。
+- [ ] **mdo `movies` 未被写入**（仍 109 行）。
+
+---
+
+## 9. 实施阶段与任务拆分
+| 阶段 | 仓库 | 任务 | 交付 |
+|---|---|---|---|
+| P0′ | mdo | 建 `movie_discover_index` / `movie_discover_credit` + 迁移 | 表就绪 |
+| P0′ | mdo | 新增 `discover-index-enrich.ts`，删除旧 `movie-enrich-batch.ts` | 脚本就绪 |
+| P0′ | mdo | 实跑填充索引表 | 数据达标 |
+| P1′ | pt-download | `listTitlesBySource`/`searchBySource`/`listPeople` 改读索引表 | 后端就绪 |
+| P1′ | pt-download | `routes/discover.js` 扩展 search + people + facets | 接口就绪 |
+| P2′ | pt-download | `public/discover.html` 多 Tab（接口字段对齐即可） | 前端就绪 |
+| P3′ | 联调 | 5 Tab 端到端 + 回归 | 通过验收 |
+
+---
+
+## 10. 风险与待决项
+| 项 | 说明 | 处理 |
+|---|---|---|
+| 索引数据规模 | TMDB 对老片/冷门片可能无 credits | 记 skipped，不影响其余 |
+| IMDb Code 笔误 | 对照表部分 imdb 在 TMDB 无映射 | 中文名+年份回退，取真实 imdb |
+| 评分口径 | `rating_metascore` 为 0–100，与 IMDb 10 分制不同 | UI 提示量纲 |
+| 索引表与 movies 同步 | 索引表影片后续真实入库后如何迁移 | 本轮不做；后续可加「入库后清理索引行」策略 |
+
+---
+
+## 附：字段与文件速查
+- mdo 只读连接：`MDO_DB_HOST / MDO_DB_USER / MDO_DB_PASSWORD / MDO_DB_NAME`。
+- 演职员枚举：`department ∈ {Directing, Writing, Acting}`；`job ∈ {Director, Writer, Actor}`。
+- 索引表评分字段：`rating_imdb` / `rating_tmdb` / `rating_metascore`。

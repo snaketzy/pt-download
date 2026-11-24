@@ -3,23 +3,33 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PT-Download · 奥斯卡获奖影片 · M-Team 搜索预览</title>
+<title>PT-Download · 发现 · M-Team 搜索预览</title>
 <style>
   :root{
     --bg:#0b0b0f; --panel:#141419; --panel2:#1b1b22; --line:#26262f;
     --fg:#e8e8ee; --muted:#9aa0ab; --accent:#e50914; --ok:#38b27a; --warn:#e0a336; --err:#e0523a;
   }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--fg);
+  html{height:100%}
+  body{margin:0;height:100dvh;overflow:hidden;display:flex;flex-direction:column;
+    background:var(--bg);color:var(--fg);
     font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
   a{color:inherit}
-  header{position:sticky;top:0;z-index:5;background:linear-gradient(180deg,#0b0b0f 60%,rgba(11,11,15,.85));
-    border-bottom:1px solid var(--line);padding:16px 24px;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  header{flex:0 0 auto;background:linear-gradient(180deg,#0b0b0f 60%,rgba(11,11,15,.85));
+    border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
   header h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.3px}
   header h1 b{color:var(--accent)}
   header .sub{color:var(--muted);font-size:12px}
-  main{padding:20px 24px 60px;max-width:1400px;margin:0 auto}
-  .toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;background:var(--panel);
+  .tabs{flex:0 0 auto;display:flex;gap:2px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .tab{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;
+    padding:12px 18px;font-size:13px;font-weight:600;cursor:pointer}
+  .tab:hover{color:var(--fg);filter:none}
+  .tab.active{color:var(--fg);border-bottom-color:var(--accent)}
+  main{flex:1;min-height:0;display:flex;flex-direction:column;width:100%;max-width:1400px;margin:0 auto;
+    padding:14px 24px;overflow:hidden}
+  .tabpanel{display:none;flex-direction:column;flex:1;min-height:0}
+  .tabpanel.active{display:flex}
+  .toolbar{flex:0 0 auto;display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;background:var(--panel);
     border:1px solid var(--line);border-radius:12px;padding:14px 16px}
   .field{display:flex;flex-direction:column;gap:5px}
   .field label{font-size:11px;color:var(--muted);letter-spacing:.4px}
@@ -32,18 +42,20 @@
   button:disabled{opacity:.5;cursor:not-allowed}
   button.ghost{background:transparent;border:1px solid var(--line);color:var(--fg);font-weight:500}
   button.ghost:hover{border-color:#3a3a46;background:#1a1a21}
-  .progress{margin-top:14px;display:none}
+  .progress{flex:0 0 auto;margin-top:12px;display:none}
   .progress.on{display:block}
   .bar{height:4px;background:var(--panel2);border-radius:99px;overflow:hidden}
   .bar>i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
   .progress .txt{color:var(--muted);font-size:12px;margin-top:8px;display:flex;gap:16px;flex-wrap:wrap}
-  .stats{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+  .stats{flex:0 0 auto;display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}
+  .stats:empty{display:none}
   .chip{background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:6px 14px;font-size:12px;color:var(--muted)}
   .chip b{color:var(--fg);font-size:13px;margin-left:6px}
   .chip.ok b{color:var(--ok)} .chip.warn b{color:var(--warn)} .chip.err b{color:var(--err)}
-  .toolrow{display:flex;gap:10px;align-items:center;margin:18px 0 10px;flex-wrap:wrap}
+  .toolrow{flex:0 0 auto;display:flex;gap:10px;align-items:center;margin:14px 0 10px;flex-wrap:wrap}
   .toolrow .sp{flex:1}
   .toolrow label{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer}
+  .results{flex:1;min-height:0;overflow-y:auto;padding-right:4px}
   .film{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:8px;overflow:hidden}
   .film>.head{display:grid;grid-template-columns:34px 1fr auto auto;gap:12px;align-items:center;
     padding:11px 14px;cursor:pointer;user-select:none}
@@ -51,7 +63,8 @@
   .film .caret{color:var(--muted);font-size:11px;transition:transform .15s}
   .film.open .caret{transform:rotate(90deg)}
   .film .fname{font-weight:600;font-size:14px}
-  .film .fmeta{color:var(--muted);font-size:12px;margin-top:2px}
+  .film .fsub{color:var(--muted);font-size:12px;margin-top:1px}
+  .film .fmeta{color:var(--muted);font-size:12px;margin-top:3px}
   .film .cnt{font-size:12px;color:var(--muted);white-space:nowrap}
   .film .cnt b{font-size:14px;color:var(--fg)}
   .film.none .fname{color:var(--muted);font-weight:500}
@@ -80,6 +93,16 @@
   .cand .act button{padding:7px 14px;font-size:12px;min-width:72px}
   .cand .act button.done{background:transparent;border:1px solid var(--ok);color:var(--ok);cursor:default;opacity:1}
   .cand .act button.fail{background:var(--err)}
+  .ac-wrap{position:relative}
+  .ac-wrap input{min-width:220px}
+  .ac-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:20;background:var(--panel2);
+    border:1px solid var(--line);border-radius:8px;max-height:260px;overflow-y:auto;
+    box-shadow:0 10px 28px rgba(0,0,0,.55)}
+  .ac-item{display:flex;gap:8px;align-items:baseline;padding:7px 10px;cursor:pointer;font-size:12.5px}
+  .ac-item.sel,.ac-item:hover{background:#1a1a21}
+  .ac-name{font-weight:600}
+  .ac-sub{color:var(--muted);font-size:11.5px}
+  .ac-cnt{margin-left:auto;color:var(--muted);font-size:11px}
   #toast{position:fixed;right:20px;bottom:20px;z-index:50;display:flex;flex-direction:column;gap:8px}
   #toast .t{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--err);border-radius:8px;
     padding:10px 14px;font-size:12.5px;max-width:420px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
@@ -92,46 +115,11 @@
 </head>
 <body>
 <header>
-  <h1>PT-Download <b>·</b> 奥斯卡获奖影片</h1>
-  <span class="sub">数据源 mdo 片单 → M-Team 按 IMDb 反查 · 候选可点击下发到 qBittorrent</span>
+  <h1>PT-Download <b>·</b> 发现</h1>
+  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查 · 候选可点击下发到 qBittorrent</span>
 </header>
-
-<main>
-  <section class="toolbar">
-    <div class="field"><label>奖项 award_list</label><select id="award"></select></div>
-    <div class="field"><label>结果 award_status</label><select id="status"></select></div>
-    <div class="field"><label>每片条数</label><input id="perTitle" type="number" value="8" min="1" max="100"></div>
-    <div class="field"><label>最小做种</label><input id="minSeeders" type="number" value="1" min="0"></div>
-    <button id="run">开始搜索</button>
-  </section>
-
-  <section class="progress" id="progressWrap">
-    <div class="bar"><i id="barFill"></i></div>
-    <div class="txt">
-      <span id="pTxt">搜索中…</span>
-      <span id="pTime"></span>
-    </div>
-  </section>
-
-  <section class="stats" id="stats"></section>
-
-  <section class="toolrow">
-    <label><input type="checkbox" id="onlyFound"> 仅显示有候选</label>
-    <label>排序
-      <select id="sort">
-        <option value="year">按年份</option>
-        <option value="count">按候选数</option>
-        <option value="seeds">按最热做种</option>
-      </select>
-    </label>
-    <span class="sp"></span>
-    <button class="ghost" id="expandAll">全部展开</button>
-  </section>
-
-  <section class="results" id="results">
-    <div class="empty">填写条件后点击「开始搜索」</div>
-  </section>
-</main>
+<nav class="tabs" id="tabs"></nav>
+<main id="main"></main>
 <div id="toast"></div>
 
 <script>
@@ -139,26 +127,96 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtGiB = (g) => (g == null ? '-' : (g >= 100 ? g.toFixed(0) : g.toFixed(2)) + ' GiB');
 
-let acc = [];        // 累积结果
-let running = false;
-let facets = [];     // 奖项 → 结果 选项（来自 /api/discover/facets）
+let facets = [];          // 奖项 → 结果 选项（来自 /api/discover/facets）
+let activeKey = 'award';
+const panels = {};        // key → 面板元素
+const state = {};         // key → { acc, running }
 
-// 奖项下拉：读不到时退回内置默认，保证仍可搜索。
+// 5 个 Tab 定义（过滤区 HTML 随 Tab 变化）。
+const TABS = [
+  { key: 'award', label: '按奖项' },
+  { key: 'director', label: '按导演' },
+  { key: 'actor', label: '按演员' },
+  { key: 'year', label: '按年份' },
+  { key: 'rating', label: '按评分' },
+];
+
+const filterHTML = {
+  award:
+    '<div class="field"><label>奖项 award_list</label><select class="f-award"></select></div>' +
+    '<div class="field"><label>结果 award_status</label><select class="f-status"></select></div>',
+  director:
+    '<div class="field ac-wrap"><label>导演姓名</label>' +
+    '<input class="f-person" placeholder="输入关键词，如 诺兰 / Nolan" autocomplete="off" spellcheck="false">' +
+    '<div class="ac-list" hidden></div></div>',
+  actor:
+    '<div class="field ac-wrap"><label>演员姓名</label>' +
+    '<input class="f-person" placeholder="如 莱昂纳多 / DiCaprio" autocomplete="off" spellcheck="false">' +
+    '<div class="ac-list" hidden></div></div>' +
+    '<div class="field"><label>角色名（可选）</label><input class="f-character" placeholder="character 模糊匹配" autocomplete="off"></div>',
+  year:
+    '<div class="field"><label>起始年</label><input class="f-yearFrom" type="number" min="1900" max="2100"></div>' +
+    '<div class="field"><label>结束年</label><input class="f-yearTo" type="number" min="1900" max="2100"></div>',
+  rating:
+    '<div class="field"><label>评分来源</label><select class="f-ratingSource">' +
+    '<option value="imdb">IMDb</option><option value="tmdb">TMDB</option><option value="metascore">Metascore</option></select></div>' +
+    '<div class="field"><label>最低分</label><input class="f-ratingMin" type="number" step="0.1" value="7"></div>' +
+    '<div class="field"><label>最高分</label><input class="f-ratingMax" type="number" step="0.1" value="10"></div>',
+};
+
+function panelHTML(tab) {
+  return (
+    '<section class="tabpanel" data-key="' + tab.key + '">' +
+    '<div class="toolbar">' + filterHTML[tab.key] +
+    '<div class="field"><label>每片条数</label><input class="f-perTitle" type="number" value="8" min="1" max="100"></div>' +
+    '<div class="field"><label>最小做种</label><input class="f-minSeeders" type="number" value="1" min="0"></div>' +
+    '<button class="run">开始搜索</button>' +
+    '</div>' +
+    '<div class="progress"><div class="bar"><i class="barFill"></i></div>' +
+    '<div class="txt"><span class="pTxt">搜索中…</span><span class="pTime"></span></div></div>' +
+    '<section class="stats"></section>' +
+    '<section class="toolrow">' +
+    '<label><input type="checkbox" class="onlyFound"> 仅显示有候选</label>' +
+    '<label>排序 <select class="sort"><option value="year">按年份</option>' +
+    '<option value="count">按候选数</option><option value="seeds">按最热做种</option></select></label>' +
+    '<span class="sp"></span>' +
+    '<button class="ghost expandAll">全部展开</button>' +
+    '</section>' +
+    '<section class="results"><div class="empty">填写条件后点击「开始搜索」</div></section>' +
+    '</section>'
+  );
+}
+
+// —— 构建 Tab 与面板 ——
+const tabsEl = $('#tabs');
+const mainEl = $('#main');
+tabsEl.innerHTML = TABS.map((t) => '<button class="tab" data-key="' + t.key + '">' + esc(t.label) + '</button>').join('');
+for (const t of TABS) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = panelHTML(t);
+  const panel = wrap.firstElementChild;
+  panels[t.key] = panel;
+  state[t.key] = { acc: [], running: false };
+  mainEl.appendChild(panel);
+}
+
+// —— 奖项下拉 ——
 function fillAward() {
-  const sel = $('#award');
+  const panel = panels.award;
+  const sel = panel.querySelector('.f-award');
   sel.innerHTML = facets
     .map((a) => '<option value="' + esc(a.value) + '">' + esc(a.value) + ' (' + a.count + ')</option>')
     .join('');
   const preferred = facets.find((a) => a.value === '奥斯卡') || facets[0];
   if (preferred) sel.value = preferred.value;
-  fillStatus();
+  fillStatus(panel);
 }
 
 // 结果下拉：只列当前奖项实际存在的结果，避免空组合。
-function fillStatus() {
-  const award = facets.find((a) => a.value === $('#award').value);
+function fillStatus(panel) {
+  const award = facets.find((a) => a.value === panel.querySelector('.f-award').value);
   const statuses = award ? award.statuses : [];
-  const sel = $('#status');
+  const sel = panel.querySelector('.f-status');
   sel.innerHTML = statuses
     .map((s) => '<option value="' + esc(s.value) + '">' + esc(s.value) + ' (' + s.count + ')</option>')
     .join('');
@@ -172,11 +230,20 @@ async function loadFacets() {
     if (!data.ok) throw new Error(data.error || '加载选项失败');
     facets = data.awards || [];
     fillAward();
+
+    // 年份 Tab 默认区间：最近 10 年（基于索引表实际年份）。
+    const years = (data.years || []).map((x) => x.year).filter(Boolean);
+    const p = panels.year;
+    const maxY = years.length ? Math.max.apply(null, years) : new Date().getFullYear();
+    const minY = years.length ? Math.min.apply(null, years) : maxY - 9;
+    p.querySelector('.f-yearTo').value = maxY;
+    p.querySelector('.f-yearFrom').value = Math.max(minY, maxY - 9);
   } catch (err) {
-    toast('加载奖项选项失败：' + err.message);
+    toast('加载选项失败：' + err.message);
   }
 }
 
+// —— 复用：候选卡片 ——
 function badges(c) {
   const out = [];
   const r = c.parsed && c.parsed.resolution;
@@ -208,9 +275,11 @@ function candidateHTML(c) {
     '<div class="act">' + btn + '</div></div>';
 }
 
+// 标题：英文名在上（主）、中文名在下（小一号）；无英文名时退回中文/IMDb，无中文名只显英文。
 function filmHTML(f) {
   const cands = (f.candidates || []).slice().sort((a, b) => b.seeders - a.seeders);
-  const name = f.chineseTitle || (f.parsed && f.parsed.cleanTitle) || f.imdb;
+  const primary = f.englishTitle || f.chineseTitle || f.imdb;
+  const secondary = f.chineseTitle && f.chineseTitle !== primary ? f.chineseTitle : '';
   const meta = [f.releaseYear || '—', f.imdb].join(' · ');
   const cnt = f.error
     ? '<span style="color:var(--err)">错误</span>'
@@ -222,16 +291,18 @@ function filmHTML(f) {
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
     ' data-seeds="' + (cands[0] ? cands[0].seeders : 0) + '" data-found="' + (f.candidateCount ? '1' : '0') + '">' +
     '<div class="head"><span class="caret">▶</span>' +
-    '<div><div class="fname">' + esc(name) + '</div><div class="fmeta">' + esc(meta) + '</div></div>' +
+    '<div><div class="fname">' + esc(primary) + '</div>' +
+    (secondary ? '<div class="fsub">' + esc(secondary) + '</div>' : '') +
+    '<div class="fmeta">' + esc(meta) + '</div></div>' +
     '<div class="cnt">' + cnt + '</div></div>' +
     '<div class="body">' + body + '</div></article>';
 }
 
-function renderStats() {
+function renderStats(panel, acc) {
   const found = acc.filter((r) => r.candidateCount > 0).length;
   const err = acc.filter((r) => r.error).length;
   const total = acc.reduce((s, r) => s + r.candidateCount, 0);
-  $('#stats').innerHTML =
+  panel.querySelector('.stats').innerHTML =
     '<span class="chip">已搜<b>' + acc.length + '</b></span>' +
     '<span class="chip ok">命中<b>' + found + '</b></span>' +
     '<span class="chip warn">无候选<b>' + (acc.length - found - err) + '</b></span>' +
@@ -239,10 +310,11 @@ function renderStats() {
     '<span class="chip">候选合计<b>' + total + '</b></span>';
 }
 
-function applySort() {
-  const mode = $('#sort').value;
-  const onlyFound = $('#onlyFound').checked;
-  const kids = [...$('#results').children].filter((n) => n.classList.contains('film'));
+function applySort(panel) {
+  const mode = panel.querySelector('.sort').value;
+  const onlyFound = panel.querySelector('.onlyFound').checked;
+  const box = panel.querySelector('.results');
+  const kids = [...box.children].filter((n) => n.classList.contains('film'));
   kids.sort((a, b) => {
     if (mode === 'count') return (+b.dataset.count) - (+a.dataset.count);
     if (mode === 'seeds') return (+b.dataset.seeds) - (+a.dataset.seeds);
@@ -253,9 +325,15 @@ function applySort() {
     k.style.display = (onlyFound && k.dataset.found === '0') ? 'none' : '';
     frag.appendChild(k);
   }
-  const box = $('#results');
   box.innerHTML = '';
   box.appendChild(frag);
+}
+
+function expandAll(panel) {
+  const films = [...panel.querySelectorAll('.film')];
+  const anyClosed = films.some((f) => !f.classList.contains('open'));
+  films.forEach((f) => f.classList.toggle('open', anyClosed));
+  panel.querySelector('.expandAll').textContent = anyClosed ? '全部收起' : '全部展开';
 }
 
 async function postJSON(url, body) {
@@ -296,79 +374,187 @@ async function downloadOne(btn) {
   }
 }
 
-async function runSearch() {
-  if (running) return;
-  running = true;
-  $('#run').disabled = true;
-  $('#run').innerHTML = '<span class="spin"></span> 搜索中';
-  acc = [];
-  $('#results').innerHTML = '';
-  $('#stats').innerHTML = '';
-  $('#progressWrap').classList.add('on');
-  $('#barFill').style.width = '0';
+// —— 按 Tab 组装 source ——
+function buildSource(panel, key) {
+  if (key === 'award') {
+    return { type: 'award', award: panel.querySelector('.f-award').value, status: panel.querySelector('.f-status').value };
+  }
+  if (key === 'director') {
+    return { type: 'director', person: panel.querySelector('.f-person').value.trim() };
+  }
+  if (key === 'actor') {
+    return {
+      type: 'actor',
+      person: panel.querySelector('.f-person').value.trim(),
+      character: panel.querySelector('.f-character').value.trim(),
+    };
+  }
+  if (key === 'year') {
+    return { type: 'year', yearFrom: +panel.querySelector('.f-yearFrom').value, yearTo: +panel.querySelector('.f-yearTo').value };
+  }
+  return {
+    type: 'rating',
+    ratingSource: panel.querySelector('.f-ratingSource').value,
+    ratingMin: +panel.querySelector('.f-ratingMin').value,
+    ratingMax: +panel.querySelector('.f-ratingMax').value,
+  };
+}
 
-  const award = $('#award').value.trim() || '奥斯卡';
-  const status = $('#status').value.trim() || '获奖';
-  const perTitle = +$('#perTitle').value || 8;
-  const minSeeders = +$('#minSeeders').value || 0;
+// —— 搜索：分批拉取 + 渐进渲染（每个 Tab 独立） ——
+async function runSearch(key) {
+  const panel = panels[key];
+  const st = state[key];
+  if (st.running) return;
+
+  const source = buildSource(panel, key);
+  if ((key === 'director' || key === 'actor') && !source.person) {
+    toast('请先输入' + (key === 'director' ? '导演' : '演员') + '姓名');
+    return;
+  }
+
+  st.running = true;
+  const runBtn = panel.querySelector('.run');
+  runBtn.disabled = true;
+  runBtn.innerHTML = '<span class="spin"></span> 搜索中';
+  st.acc = [];
+  const box = panel.querySelector('.results');
+  box.innerHTML = '';
+  panel.querySelector('.stats').innerHTML = '';
+  box.scrollTop = 0;
+  panel.querySelector('.progress').classList.add('on');
+  panel.querySelector('.barFill').style.width = '0';
+
+  const perTitle = +panel.querySelector('.f-perTitle').value || 8;
+  const minSeeders = +panel.querySelector('.f-minSeeders').value || 0;
 
   const t0 = Date.now();
-  const timer = setInterval(() => { $('#pTime').textContent = '已用时 ' + ((Date.now() - t0) / 1000).toFixed(1) + 's'; }, 200);
+  const pTime = panel.querySelector('.pTime');
+  const timer = setInterval(() => { pTime.textContent = '已用时 ' + ((Date.now() - t0) / 1000).toFixed(1) + 's'; }, 200);
 
   let offset = 0;
   let total = 1;
   try {
     for (;;) {
-      const data = await postJSON('/api/discover/search', { award, status, limit: 8, offset, perTitle, minSeeders });
+      const data = await postJSON('/api/discover/search', { source, limit: 8, offset, perTitle, minSeeders });
       if (!data.ok) throw new Error(data.error || '未知错误');
       total = data.total;
-      acc.push(...data.results);
+      st.acc.push(...data.results);
       const frag = document.createDocumentFragment();
       for (const f of data.results) {
         const tmp = document.createElement('div');
         tmp.innerHTML = filmHTML(f);
         frag.appendChild(tmp.firstElementChild);
       }
-      $('#results').appendChild(frag);
-      renderStats();
+      box.appendChild(frag);
+      renderStats(panel, st.acc);
       offset += data.count;
-      $('#barFill').style.width = Math.min(100, (offset / total) * 100).toFixed(1) + '%';
-      $('#pTxt').textContent = '已搜 ' + offset + ' / ' + total + ' 部 · 限流自适应间隔 ' + (data.interval ?? '-') + 'ms';
+      panel.querySelector('.barFill').style.width = Math.min(100, (offset / total) * 100).toFixed(1) + '%';
+      panel.querySelector('.pTxt').textContent = '已搜 ' + offset + ' / ' + total + ' 部 · 限流自适应间隔 ' + (data.interval ?? '-') + 'ms';
       if (data.count === 0 || offset >= total) break;
     }
-    $('#pTxt').textContent = '完成：共 ' + total + ' 部';
-    applySort();
+    panel.querySelector('.pTxt').textContent = '完成：共 ' + total + ' 部';
+    applySort(panel);
   } catch (err) {
-    $('#pTxt').innerHTML = '<span style="color:var(--err)">失败：' + esc(err.message) + '</span>';
-    if (!acc.length) $('#results').innerHTML = '<div class="empty">搜索失败</div>';
+    panel.querySelector('.pTxt').innerHTML = '<span style="color:var(--err)">失败：' + esc(err.message) + '</span>';
+    if (!st.acc.length) box.innerHTML = '<div class="empty">搜索失败</div>';
   } finally {
     clearInterval(timer);
-    running = false;
-    $('#run').disabled = false;
-    $('#run').textContent = '开始搜索';
+    st.running = false;
+    runBtn.disabled = false;
+    runBtn.textContent = '开始搜索';
   }
 }
 
-$('#run').addEventListener('click', runSearch);
-$('#sort').addEventListener('change', applySort);
-$('#onlyFound').addEventListener('change', applySort);
-$('#award').addEventListener('change', fillStatus);
-loadFacets();
-$('#results').addEventListener('click', (e) => {
-  const btn = e.target.closest('.dl');
-  if (btn) {
-    downloadOne(btn);
-    return;
+// —— 自动补全：debounce 250ms，前 20 条，键盘上下 + 回车 ——
+function setupAutocomplete(input, list, role) {
+  let items = [];
+  let idx = -1;
+  let timer = null;
+  let seq = 0;
+
+  function close() { list.hidden = true; list.innerHTML = ''; idx = -1; items = []; }
+  function highlight() { [...list.children].forEach((c, i) => c.classList.toggle('sel', i === idx)); }
+  function render() {
+    if (!items.length) { close(); return; }
+    list.innerHTML = items
+      .map((p, i) =>
+        '<div class="ac-item" data-i="' + i + '">' +
+        '<span class="ac-name">' + esc(p.nameEn || p.name || '') + '</span>' +
+        (p.name && p.nameEn ? '<span class="ac-sub">' + esc(p.name) + '</span>' : '') +
+        '<span class="ac-cnt">' + p.count + '</span></div>')
+      .join('');
+    list.hidden = false;
   }
-  const head = e.target.closest('.head');
-  if (head) head.parentElement.classList.toggle('open');
+  function choose(i) {
+    const p = items[i];
+    if (!p) return;
+    input.value = p.nameEn || p.name || '';
+    close();
+  }
+
+  input.addEventListener('input', () => {
+    const q = input.value.trim();
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const data = await (await fetch('/api/discover/people?role=' + role + '&q=' + encodeURIComponent(q) + '&limit=20')).json();
+        if (my !== seq) return;
+        items = (data.ok && data.people) ? data.people : [];
+        idx = -1;
+        render();
+      } catch { /* 网络抖动忽略 */ }
+    }, 250);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (list.hidden || !items.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); idx = (idx + 1) % items.length; highlight(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); idx = (idx - 1 + items.length) % items.length; highlight(); }
+    else if (e.key === 'Enter') { if (idx >= 0) { e.preventDefault(); choose(idx); } }
+    else if (e.key === 'Escape') { close(); }
+  });
+  list.addEventListener('mousedown', (e) => {
+    const it = e.target.closest('.ac-item');
+    if (it) { e.preventDefault(); choose(+it.dataset.i); }
+  });
+  input.addEventListener('blur', () => setTimeout(close, 150));
+}
+
+// —— Tab 切换：各自保留条件与结果，结果区回到顶部 ——
+function activate(key) {
+  activeKey = key;
+  for (const k of Object.keys(panels)) panels[k].classList.toggle('active', k === key);
+  [...tabsEl.children].forEach((b) => b.classList.toggle('active', b.dataset.key === key));
+  const box = panels[key].querySelector('.results');
+  if (box) box.scrollTop = 0;
+}
+
+// —— 事件绑定 ——
+for (const t of TABS) {
+  const key = t.key;
+  const panel = panels[key];
+  panel.querySelector('.run').addEventListener('click', () => runSearch(key));
+  panel.querySelector('.sort').addEventListener('change', () => applySort(panel));
+  panel.querySelector('.onlyFound').addEventListener('change', () => applySort(panel));
+  panel.querySelector('.expandAll').addEventListener('click', () => expandAll(panel));
+  panel.querySelector('.results').addEventListener('click', (e) => {
+    const btn = e.target.closest('.dl');
+    if (btn) { downloadOne(btn); return; }
+    const head = e.target.closest('.head');
+    if (head) head.parentElement.classList.toggle('open');
+  });
+  const person = panel.querySelector('.f-person');
+  if (person) setupAutocomplete(person, panel.querySelector('.ac-list'), key === 'actor' ? 'actor' : 'director');
+  if (key === 'award') panel.querySelector('.f-award').addEventListener('change', () => fillStatus(panel));
+}
+
+tabsEl.addEventListener('click', (e) => {
+  const b = e.target.closest('.tab');
+  if (b) activate(b.dataset.key);
 });
-$('#expandAll').addEventListener('click', () => {
-  const films = [...document.querySelectorAll('.film')];
-  const anyClosed = films.some((f) => !f.classList.contains('open'));
-  films.forEach((f) => f.classList.toggle('open', anyClosed));
-  $('#expandAll').textContent = anyClosed ? '全部收起' : '全部展开';
-});
+
+activate('award');
+loadFacets();
 </script>
 </body>
 </html>
