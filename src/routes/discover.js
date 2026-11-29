@@ -59,12 +59,24 @@ export default async function discoverRoutes(app) {
     }
   });
 
-  // 点击下载：把单个候选种子下发给 qBittorrent（M-Team 签名直链 → qB → downloads 落库）。
-  // body: { torrentId, title, sizeBytes, freeType, savePath, category, tags }
+  // 点击下载：把单个候选种子下发给目标下载器（M-Team 签名直链 → qB 或 Feral → downloads 落库）。
+  // body: { target:'local'|'feral', torrentId, title, sizeBytes, freeType, savePath, category, tags, imdbId, movieTitle }
   app.post('/api/discover/download', async (req, reply) => {
-    const { torrentId, title, sizeBytes, freeType, savePath, category, tags } = req.body ?? {};
+    const { target, torrentId, title, sizeBytes, freeType, savePath, category, tags, imdbId, movieTitle } =
+      req.body ?? {};
     try {
-      return await downloadCandidate({ torrentId, title, sizeBytes, freeType, savePath, category, tags });
+      return await downloadCandidate({
+        target,
+        torrentId,
+        title,
+        sizeBytes,
+        freeType,
+        savePath,
+        category,
+        tags,
+        imdbId,
+        movieTitle,
+      });
     } catch (err) {
       return reply.code(502).send({ ok: false, error: err.message });
     }

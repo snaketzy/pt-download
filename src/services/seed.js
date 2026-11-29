@@ -64,7 +64,8 @@ export async function syncFromQb() {
     }
   }
 
-  const local = await downloads.listDownloads({ limit: 10000 });
+  // 只清理 qB 侧的行；Feral(downloader='feral') 的下载不由 qB 同步，避免被误删。
+  const local = await downloads.listDownloads({ downloader: 'qb', limit: 10000 });
   for (const d of local) {
     if (!seen.has(d.hash)) {
       await downloads.removeDownload(d.hash);

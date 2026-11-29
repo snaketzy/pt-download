@@ -2,6 +2,7 @@ import { pool } from '../db/pool.js';
 import { normalizeTitle } from '../parsers/title.js';
 import { evaluate, buildContext } from './match.js';
 import { listRules } from '../repositories/rules.js';
+import { upsertDownload } from '../repositories/downloads.js';
 import { fetchFeed, parseFeed } from '../sites/nexusphp.js';
 import * as qb from '../services/qbittorrent.js';
 
@@ -95,25 +96,40 @@ async function logHistory(type, message, payload) {
   ]);
 }
 
+// 从 M-Team RSS 条目提取 M-Team 种子 id，供「影片发现」按种子精确标记/判重。
+// M-Team 的 guid 就是种子 id（形如 1302306），详情链接为 kp.m-team.cc/detail/<id>，
+// 下载链接为 rss.m-team.cc/...&tid=<id>。仅当链接域名确为 m-team.cc 时才提取，
+// 避免把其他站的 guid 误当 M-Team 种子 id，造成跨站串号误标「已下载」。
+function extractMteamTorrentId(item) {
+  const hint = `${item.downloadUrl ?? ''} ${item.raw?.link ?? ''}`;
+  if (!/m-team\.cc/i.test(hint)) return null;
+  const guid = String(item.guid ?? '').trim();
+  if (/^\d+$/.test(guid)) return guid;
+  const m = String(item.downloadUrl ?? '').match(/[?&]tid=(\d+)/);
+  return m ? m[1] : null;
+}
+
+// 规则下发落库。与「影片发现」手动下发共用 upsertDownload，保证字段口径一致。
+// M-Team 的 RSS guid 即 M-Team 种子 id，故一并写入 torrent_id，「影片发现」候选据此按种子精确标记「已下载」；
+// 非 M-Team 站点拿不到 M-Team 种子 id，torrent_id 留空。imdb_id 仅作元数据展示，不参与标记。
 async function saveDownload(rule, item, state) {
   if (!item.infohash) return;
-  await pool.query(
-    `INSERT INTO downloads (hash, name, rule_id, site_id, save_path, category, tags, size_bytes, state, free_type, added_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-     ON DUPLICATE KEY UPDATE state = VALUES(state), updated_at = NOW()`,
-    [
-      item.infohash,
-      item.title,
-      rule.id,
-      item.siteId,
-      rule.action?.savePath ?? null,
-      rule.action?.category ?? null,
-      Array.isArray(rule.action?.tags) ? rule.action.tags.join(',') : (rule.action?.tags ?? null),
-      item.sizeBytes ?? null,
-      state,
-      item.freeType ?? 'none',
-    ],
-  );
+  await upsertDownload({
+    hash: item.infohash,
+    name: item.title,
+    ruleId: rule.id,
+    siteId: item.siteId,
+    savePath: rule.action?.savePath ?? null,
+    category: rule.action?.category ?? null,
+    tags: Array.isArray(rule.action?.tags) ? rule.action.tags.join(',') : (rule.action?.tags ?? null),
+    sizeBytes: item.sizeBytes ?? null,
+    state,
+    freeType: item.freeType ?? 'none',
+    downloader: 'qb',
+    torrentId: extractMteamTorrentId(item),
+    imdbId: item.meta?.imdb ?? null,
+    movieTitle: item.title ?? null,
+  });
 }
 
 // 站点的下载链接是「带时间签名」的，入库时的 URL 到下发时已过期（返回 JSON 报错而非种子）。

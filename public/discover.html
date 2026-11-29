@@ -56,9 +56,9 @@
   .toolrow .sp{flex:1}
   .toolrow label{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer}
   .results{flex:1;min-height:0;overflow-y:auto;padding-right:4px}
-  .film{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:8px;overflow:hidden}
+  .film{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
   .film>.head{display:grid;grid-template-columns:34px 1fr auto auto;gap:12px;align-items:center;
-    padding:11px 14px;cursor:pointer;user-select:none}
+    border-radius:10px 10px 0 0;padding:11px 14px;cursor:pointer;user-select:none}
   .film>.head:hover{background:var(--panel2)}
   .film .caret{color:var(--muted);font-size:11px;transition:transform .15s}
   .film.open .caret{transform:rotate(90deg)}
@@ -69,7 +69,7 @@
   .film .cnt b{font-size:14px;color:var(--fg)}
   .film.none .fname{color:var(--muted);font-weight:500}
   .film.err{border-color:#3a2620}
-  .film .body{display:none;border-top:1px solid var(--line);padding:6px 8px 8px}
+  .film .body{display:none;border-top:1px solid var(--line);border-radius:0 0 10px 10px;padding:6px 8px 8px}
   .film.open .body{display:block}
   .cand{display:grid;grid-template-columns:44px 1fr auto auto;gap:12px;align-items:center;padding:8px 8px;border-radius:8px}
   .cand:hover{background:var(--panel2)}
@@ -93,6 +93,21 @@
   .cand .act button{padding:7px 14px;font-size:12px;min-width:72px}
   .cand .act button.done{background:transparent;border:1px solid var(--ok);color:var(--ok);cursor:default;opacity:1}
   .cand .act button.fail{background:var(--err)}
+  /* 下载目标分裂按钮：主按钮=本地下载，右侧 ▾ 展开选择 Feral */
+  .split{position:relative;display:flex}
+  .split .dl{border-radius:8px 0 0 8px}
+  .cand .act button.dl-toggle{min-width:0;padding:7px 9px;border-radius:0 8px 8px 0;
+    border-left:1px solid rgba(0,0,0,.28);font-weight:700}
+  .split .dl.done{border-radius:8px}
+  .dl-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;background:var(--panel2);
+    border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.55);
+    overflow:hidden;min-width:160px}
+  /* 卡片贴近 .results 滚动区底部、下方空间不足时，改为向上弹出，避免被 overflow 裁切 */
+  .dl-menu.up{top:auto;bottom:calc(100% + 6px)}
+  .cand .act .dl-menu button.dl-item{display:block;width:100%;text-align:left;background:transparent;
+    color:var(--fg);border:0;border-radius:0;padding:9px 12px;font-size:12.5px;font-weight:500;min-width:0}
+  .cand .act .dl-menu button.dl-item:hover{background:#1a1a21;filter:none}
+  .badge.done{background:#123a28;color:#7fe0ab}
   .ac-wrap{position:relative}
   .ac-wrap input{min-width:220px}
   .ac-list{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:20;background:var(--panel2);
@@ -116,7 +131,7 @@
 <body>
 <header>
   <h1>PT-Download <b>·</b> 发现</h1>
-  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可点击下发到 qBittorrent</span>
+  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可下发到本机 qBittorrent 或 Feral ruTorrent</span>
 </header>
 <nav class="tabs" id="tabs"></nav>
 <main id="main"></main>
@@ -247,6 +262,7 @@ async function loadFacets() {
 // —— 复用：候选卡片 ——
 function badges(c) {
   const out = [];
+  if (c.downloaded) out.push('<span class="badge done">已下载</span>');
   const r = c.parsed && c.parsed.resolution;
   if (r) out.push('<span class="badge ' + (r === '2160p' ? 'p2160' : 'res') + '">' + esc(r) + '</span>');
   if (c.parsed && c.parsed.source) out.push('<span class="badge">' + esc(c.parsed.source) + '</span>');
@@ -263,17 +279,35 @@ function badges(c) {
   return out.join('');
 }
 
-function candidateHTML(c) {
+function candidateHTML(c, f) {
   const poster = c.poster ? '<img loading="lazy" src="' + esc(c.poster) + '" alt="">' : '<img alt="">';
   const seedsCls = c.seeders <= 2 ? 'seeds low' : 'seeds';
-  const btn = '<button class="dl" data-tid="' + esc(c.torrentId) + '" data-title="' + esc(c.title) + '"' +
-    ' data-size="' + (c.sizeBytes || 0) + '" data-free="' + esc(c.freeType || 'none') + '">下载</button>';
+  const dataAttrs =
+    ' data-tid="' + esc(c.torrentId) + '"' +
+    ' data-title="' + esc(c.title) + '"' +
+    ' data-size="' + (c.sizeBytes || 0) + '"' +
+    ' data-free="' + esc(c.freeType || 'none') + '"' +
+    ' data-imdb="' + esc((f && f.imdb) || c.imdb || '') + '"' +
+    ' data-movie="' + esc((f && (f.englishTitle || f.chineseTitle)) || '') + '"';
+  let act;
+  if (c.downloaded) {
+    act = '<div class="act"><div class="split"' + dataAttrs + '>' +
+      '<button class="dl done" disabled>已下载</button></div></div>';
+  } else {
+    act = '<div class="act"><div class="split"' + dataAttrs + '>' +
+      '<button class="dl" data-target="local">本地下载</button>' +
+      '<button class="dl-toggle" title="选择下载目标（本地 / Feral）">▾</button>' +
+      '<div class="dl-menu" hidden>' +
+      '<button class="dl-item" data-target="local">本地 · qBittorrent</button>' +
+      '<button class="dl-item" data-target="feral">Feral · ruTorrent</button>' +
+      '</div></div></div>';
+  }
   return '<div class="cand">' + poster +
     '<div><div class="t">' + esc(c.title) + '</div><div class="b">' + badges(c) + '</div></div>' +
     '<div class="r"><div class="size">' + fmtGiB(c.sizeGiB) + '</div>' +
     '<div class="' + seedsCls + '">' + c.seeders + ' seed</div>' +
     '<div class="date">' + esc((c.publishAt || '').slice(0, 10)) + '</div></div>' +
-    '<div class="act">' + btn + '</div></div>';
+    act + '</div>';
 }
 
 // 标题：英文名在上（主）、中文名在下（小一号）；无英文名时退回中文/IMDb，无中文名只显英文。
@@ -289,7 +323,7 @@ function filmHTML(f) {
   const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '');
   const body = f.error
     ? '<div class="errmsg">⚠︎ ' + esc(f.error) + '</div>'
-    : (cands.length ? cands.map(candidateHTML).join('') : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
+    : (cands.length ? cands.map((c) => candidateHTML(c, f)).join('') : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
     ' data-seeds="' + (cands[0] ? cands[0].seeders : 0) + '" data-found="' + (f.candidateCount ? '1' : '0') + '">' +
     '<div class="head"><span class="caret">▶</span>' +
@@ -351,28 +385,44 @@ function toast(msg) {
   setTimeout(() => el.remove(), 6000);
 }
 
-// 单个候选下发到 qBittorrent（后端生成 M-Team 签名直链后交给 qB，并落 downloads 表）。
-async function downloadOne(btn) {
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = '下发中…';
-  btn.classList.remove('fail');
+// 关闭所有下载目标下拉菜单。
+function closeDlMenus() {
+  document.querySelectorAll('.dl-menu').forEach((m) => { m.hidden = true; });
+}
+
+// 单个候选下发：target='local' 走本机 qB，target='feral' 走 Feral 上的 ruTorrent。
+async function downloadOne(split, target) {
+  if (!split || split.dataset.busy) return;
+  const primary = split.querySelector('.dl');
+  const oldText = primary.textContent;
+  split.dataset.busy = '1';
+  primary.disabled = true;
+  primary.classList.remove('fail');
+  primary.textContent = target === 'feral' ? '投递中…' : '下发中…';
   try {
     const data = await postJSON('/api/discover/download', {
-      torrentId: btn.dataset.tid,
-      title: btn.dataset.title,
-      sizeBytes: Number(btn.dataset.size) || null,
-      freeType: btn.dataset.free || 'none',
+      target,
+      torrentId: split.dataset.tid,
+      title: split.dataset.title,
+      sizeBytes: Number(split.dataset.size) || null,
+      freeType: split.dataset.free || 'none',
+      imdbId: split.dataset.imdb || null,
+      movieTitle: split.dataset.movie || null,
     });
     if (!data.ok) throw new Error(data.error || '下发失败');
-    btn.textContent = '已添加';
-    btn.classList.add('done');
+    const where = data.downloader === 'feral' ? 'Feral' : '本地';
+    primary.textContent = data.duplicate ? '已存在' : '已添加·' + where;
+    primary.classList.add('done');
+    const toggle = split.querySelector('.dl-toggle');
+    if (toggle) toggle.disabled = true;
   } catch (err) {
-    btn.textContent = '下载';
-    btn.disabled = false;
-    btn.classList.add('fail');
+    primary.textContent = oldText;
+    primary.disabled = false;
+    primary.classList.add('fail');
     toast('下发失败：' + err.message);
-    setTimeout(() => btn.classList.remove('fail'), 2500);
+    setTimeout(() => primary.classList.remove('fail'), 2500);
+  } finally {
+    delete split.dataset.busy;
   }
 }
 
@@ -541,8 +591,30 @@ for (const t of TABS) {
   panel.querySelector('.onlyFound').addEventListener('change', () => applySort(panel));
   panel.querySelector('.expandAll').addEventListener('click', () => expandAll(panel));
   panel.querySelector('.results').addEventListener('click', (e) => {
-    const btn = e.target.closest('.dl');
-    if (btn) { downloadOne(btn); return; }
+    const item = e.target.closest('.dl-item');
+    if (item) {
+      const split = item.closest('.split');
+      closeDlMenus();
+      downloadOne(split, item.dataset.target || 'local');
+      return;
+    }
+    const toggle = e.target.closest('.dl-toggle');
+    if (toggle) {
+      const menu = toggle.parentElement.querySelector('.dl-menu');
+      const willOpen = menu.hidden;
+      closeDlMenus();
+      menu.hidden = !willOpen;
+      if (willOpen) {
+        // 展开后若下沿超出滚动区可视底部，则改为向上弹出，避免被 .results 的 overflow 裁切。
+        menu.classList.remove('up');
+        const scroller = menu.closest('.results');
+        const limit = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
+        if (menu.getBoundingClientRect().bottom > limit - 6) menu.classList.add('up');
+      }
+      return;
+    }
+    const dl = e.target.closest('.dl');
+    if (dl) { downloadOne(dl.closest('.split'), dl.dataset.target || 'local'); return; }
     const head = e.target.closest('.head');
     if (head) head.parentElement.classList.toggle('open');
   });
@@ -554,6 +626,11 @@ for (const t of TABS) {
 tabsEl.addEventListener('click', (e) => {
   const b = e.target.closest('.tab');
   if (b) activate(b.dataset.key);
+});
+
+// 点击分裂按钮以外区域时收起下载目标菜单。
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.split')) closeDlMenus();
 });
 
 activate('award');

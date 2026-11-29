@@ -1,7 +1,8 @@
 import { mdoPool, mdoEnabled } from '../db/mdo.js';
 import { search as mteamSearch, normalizeTorrent, genDownloadUrl } from '../sites/mteam.js';
-import { upsertDownload } from '../repositories/downloads.js';
+import { upsertDownload, getDownloadByTorrentId, listDownloadedTorrentIds } from '../repositories/downloads.js';
 import * as qb from './qbittorrent.js';
+import * as feral from './feral.js';
 
 // 「搜索 + 预览」：从 mdo 库读取获奖片单，逐条按 IMDb 到 M-Team 反查候选种子。
 // 搜索只读不下发；点到具体候选时，走 downloadCandidate 单条下发（需用户显式点击）。
@@ -354,6 +355,19 @@ export async function searchBySource({
     }
   });
 
+  // 标注「已下载」：只按 torrent_id（M-Team 种子 id）精确匹配，粒度是「种子」而非「影片」——
+  // 不用 imdb_id 兜底，避免某影片下过任意一个种就把它的所有候选都误标「已下载」（本地/Feral 都算）。
+  try {
+    const torrentIds = await listDownloadedTorrentIds();
+    for (const r of results) {
+      for (const c of r.candidates) {
+        c.downloaded = c.torrentId ? torrentIds.has(String(c.torrentId)) : false;
+      }
+    }
+  } catch {
+    /* 判重失败不影响搜索结果展示 */
+  }
+
   return {
     ok: true,
     provider: 'mteam',
@@ -391,10 +405,12 @@ async function waitForTorrentAdded(before, title, { tries = 12, delayMs = 700 } 
   return list.find((t) => t.name === title) ?? null;
 }
 
-// 手动下发单个候选：M-Team 生成带签名的下载直链 → 交给 qB → 写入 downloads 表。
+// 手动下发单个候选：M-Team 生成带签名的下载直链 → 交给目标下载器 → 写入 downloads 表。
+// target: 'local'(默认, qBittorrent) | 'feral'(SFTP 投递到 ruTorrent watch 目录)。
 // 与规则引擎的 dispatch 不同：条目来自主动搜索而非 RSS，没有 rss_item_id，
 // 因此只落 downloads，不写 matched_items（后者唯一键依赖 rule_id + rss_item_id）。
 export async function downloadCandidate({
+  target = 'local',
   torrentId,
   title = null,
   sizeBytes = null,
@@ -402,10 +418,51 @@ export async function downloadCandidate({
   savePath = null,
   category = null,
   tags = null,
+  imdbId = null,
+  movieTitle = null,
 } = {}) {
   if (!torrentId) throw new Error('缺少 torrentId');
+  if (target !== 'local' && target !== 'feral') throw new Error(`未知下载目标: ${target}`);
+
+  // 判重：同一 M-Team 种子已下发过（本地或 Feral）则直接返回，避免重复下载。
+  const existing = await getDownloadByTorrentId(torrentId);
+  if (existing) {
+    return {
+      ok: true,
+      duplicate: true,
+      hash: existing.hash,
+      name: existing.name,
+      downloader: existing.downloader,
+    };
+  }
 
   const url = await genDownloadUrl(torrentId);
+  const tagStr = Array.isArray(tags) ? tags.join(',') : tags;
+  const imdb = imdbId || null;
+  const movie = movieTitle || title || null;
+
+  if (target === 'feral') {
+    if (!feral.isEnabled()) throw new Error('Feral 未配置（FERAL_HOST / FERAL_USER / FERAL_PASSWORD）');
+    const delivered = await feral.deliverFromUrl(url, { filename: `${torrentId}.torrent` });
+    const name = title || delivered.name || `torrent-${torrentId}`;
+    await upsertDownload({
+      hash: delivered.infoHash,
+      name,
+      ruleId: null,
+      siteId: null,
+      savePath: null,
+      category,
+      tags: tagStr,
+      sizeBytes,
+      state: 'downloading',
+      freeType,
+      downloader: 'feral',
+      torrentId: String(torrentId),
+      imdbId: imdb,
+      movieTitle: movie,
+    });
+    return { ok: true, hash: delivered.infoHash, name, downloader: 'feral' };
+  }
 
   const before = new Set((await qb.listTorrents({ filter: 'all' })).map((t) => t.hash));
   await qb.addTorrent({ urls: url, savePath, category, tags, paused: false });
@@ -420,11 +477,15 @@ export async function downloadCandidate({
     siteId: null,
     savePath: savePath ?? added.save_path ?? null,
     category: category ?? added.category ?? null,
-    tags: Array.isArray(tags) ? tags.join(',') : tags,
+    tags: tagStr,
     sizeBytes: sizeBytes ?? added.size ?? null,
     state: 'downloading',
     freeType,
+    downloader: 'qb',
+    torrentId: String(torrentId),
+    imdbId: imdb,
+    movieTitle: movie,
   });
 
-  return { ok: true, hash: added.hash, name: added.name || title };
+  return { ok: true, hash: added.hash, name: added.name || title, downloader: 'qb' };
 }

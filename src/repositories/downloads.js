@@ -23,6 +23,10 @@ export function parseDownload(row) {
     progress: num(row.progress),
     tracker: row.tracker,
     freeType: row.free_type,
+    downloader: row.downloader,
+    torrentId: row.torrent_id,
+    imdbId: row.imdb_id,
+    movieTitle: row.movie_title,
     isProtected: !!row.is_protected,
     completedAt: row.completed_at,
     lastSyncedAt: row.last_synced_at,
@@ -33,10 +37,10 @@ export function parseDownload(row) {
 }
 
 const COLUMNS = `hash, name, rule_id, site_id, save_path, category, tags, size_bytes, state, ratio,
-  uploaded, downloaded, progress, tracker, free_type, is_protected, completed_at, last_synced_at,
-  seeding_time, added_at, updated_at`;
+  uploaded, downloaded, progress, tracker, free_type, downloader, torrent_id, imdb_id, movie_title,
+  is_protected, completed_at, last_synced_at, seeding_time, added_at, updated_at`;
 
-export async function listDownloads({ siteId = null, state = null, limit = 500 } = {}) {
+export async function listDownloads({ siteId = null, state = null, downloader = null, limit = 500 } = {}) {
   const where = [];
   const params = [];
   if (siteId != null) {
@@ -46,6 +50,10 @@ export async function listDownloads({ siteId = null, state = null, limit = 500 }
   if (state) {
     where.push('state = ?');
     params.push(state);
+  }
+  if (downloader) {
+    where.push('downloader = ?');
+    params.push(downloader);
   }
   const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const [rows] = await pool.query(
@@ -61,12 +69,21 @@ export async function getDownloadByHash(hash) {
 }
 
 // 下发时落库（rule_id / free_type 由本地规则提供，qB 不返回）。
+// downloader / torrent_id / imdb_id / movie_title 为本次新增的判重与展示字段。
 export async function upsertDownload(d = {}) {
   if (!d.hash) throw new Error('download hash is required');
   await pool.query(
-    `INSERT INTO downloads (hash, name, rule_id, site_id, save_path, category, tags, size_bytes, state, free_type, added_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-     ON DUPLICATE KEY UPDATE state = VALUES(state), updated_at = NOW()`,
+    `INSERT INTO downloads
+       (hash, name, rule_id, site_id, save_path, category, tags, size_bytes, state, free_type,
+        downloader, torrent_id, imdb_id, movie_title, added_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+     ON DUPLICATE KEY UPDATE
+       state = VALUES(state),
+       downloader = VALUES(downloader),
+       torrent_id = COALESCE(VALUES(torrent_id), torrent_id),
+       imdb_id = COALESCE(VALUES(imdb_id), imdb_id),
+       movie_title = COALESCE(VALUES(movie_title), movie_title),
+       updated_at = NOW()`,
     [
       d.hash,
       d.name ?? null,
@@ -78,8 +95,28 @@ export async function upsertDownload(d = {}) {
       d.sizeBytes ?? null,
       d.state ?? null,
       d.freeType ?? 'none',
+      d.downloader ?? 'qb',
+      d.torrentId ?? null,
+      d.imdbId ?? null,
+      d.movieTitle ?? null,
     ],
   );
+}
+
+// 判重：按 M-Team 种子 id 查是否已下发过（本地/Feral 都算）。
+export async function getDownloadByTorrentId(torrentId) {
+  if (!torrentId) return null;
+  const [rows] = await pool.query(`SELECT ${COLUMNS} FROM downloads WHERE torrent_id = ? LIMIT 1`, [String(torrentId)]);
+  return parseDownload(rows[0]);
+}
+
+// 供搜索界面标注「已下载」：一次性取回已下载的 torrent_id 集合。
+// 「已下载」的粒度是「种子」而非「影片」，故只按 M-Team 种子 id 精确匹配，不用 imdb_id 兜底。
+export async function listDownloadedTorrentIds() {
+  const [rows] = await pool.query(
+    'SELECT DISTINCT torrent_id FROM downloads WHERE torrent_id IS NOT NULL',
+  );
+  return new Set(rows.map((r) => String(r.torrent_id)));
 }
 
 // 状态同步：用 qB 的权威字段覆盖统计列；null 的字段不覆盖已有值。

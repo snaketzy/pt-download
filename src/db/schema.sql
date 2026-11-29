@@ -75,6 +75,10 @@ CREATE TABLE IF NOT EXISTS downloads (
   progress DECIMAL(5,2) DEFAULT NULL,
   tracker VARCHAR(255) DEFAULT NULL,
   free_type ENUM('none','free','2x','free2x') NOT NULL DEFAULT 'none',
+  downloader VARCHAR(16) NOT NULL DEFAULT 'qb',
+  torrent_id VARCHAR(64) DEFAULT NULL,
+  imdb_id VARCHAR(20) DEFAULT NULL,
+  movie_title VARCHAR(255) DEFAULT NULL,
   is_protected TINYINT(1) NOT NULL DEFAULT 0,
   completed_at DATETIME DEFAULT NULL,
   last_synced_at DATETIME DEFAULT NULL,
@@ -84,7 +88,9 @@ CREATE TABLE IF NOT EXISTS downloads (
   PRIMARY KEY (id),
   UNIQUE KEY uk_downloads_hash (hash),
   KEY idx_downloads_state (state),
-  KEY idx_downloads_site (site_id)
+  KEY idx_downloads_site (site_id),
+  KEY idx_downloads_torrent (torrent_id),
+  KEY idx_downloads_imdb (imdb_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS seed_policies (

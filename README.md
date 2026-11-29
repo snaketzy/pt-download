@@ -10,7 +10,7 @@
 ```
 PT 站点 RSS (带 passkey) --> Poller/Scheduler --> Parser --> Normalizer --> Dedup --> Rule Engine --> qBittorrent (Web API v2)
                                                 (后端 Fastify 服务)                        |
-                                                              MySQL <-- Seeding Manager <---+--> Web UI (后续)
+                                                              MySQL <-- Seeding Manager <---+--> Web UI (/discover)
 ```
 
 ## 定时轮询
@@ -47,6 +47,72 @@ curl -s -X POST http://127.0.0.1:3000/api/seed/apply \
 curl -s -X POST http://127.0.0.1:3000/api/policies \
   -H 'Content-Type: application/json' -d '{"siteId":0,"targetRatio":1.0,"minSeedingHours":72,"warnRatio":1.0}'
 ```
+
+## 影片发现与双下载目标（本机 qB / Feral ruTorrent）
+
+`/discover` 页面按奖项 / 导演 / 演员 / 年份 / 评分等维度取片单，再用 IMDb 反查 M-Team 拿到候选种子。
+每个候选右侧是一个**分裂按钮**：主按钮 = **本地下载**（下发到本机 qBittorrent），右侧 `▾` = 展开选择 **Feral 下载**（投递到 Feral 上的 ruTorrent/rTorrent）。
+候选已被下载过时按钮显示为灰色「已下载」，重复点击会直接返回已存在记录。
+
+### 两种下载目标
+
+| target | 动作 |
+|---|---|
+| `local`（默认） | M-Team `genDlToken` 取**带时效签名直链** → 下发本机 qBittorrent → 用 qB 回传的 infohash 落库 |
+| `feral` | 取签名直链后**立即本地 fetch** 出 `.torrent` 字节 → 计算 infohash → 用 SFTP 投递到 Feral 的 rTorrent watch 目录（`.part` 写完再 `rename`）→ rTorrent 自动加载 |
+
+```bash
+curl -s -X POST http://127.0.0.1:3000/api/discover/download \
+  -H 'Content-Type: application/json' \
+  -d '{"target":"feral","torrentId":"123456","title":"示例电影 2024 2160p",
+       "sizeBytes":1234567890,"freeType":"free","imdbId":"tt1234567","movieTitle":"示例电影"}'
+```
+
+### 影片发现所需配置（M-Team + mdo 只读库）
+
+```ini
+MTEAM_API_KEY=<M-Team API Key>
+MTEAM_API_BASE=https://api.m-team.cc/api
+MDO_DB_HOST=<mdo 数据库主机>
+MDO_DB_PORT=3306
+MDO_DB_USER=<只读账号>
+MDO_DB_PASSWORD=<密码>
+MDO_DB_NAME=<mdo 库名>
+```
+
+> `/discover` 与 `/api/discover/*` 依赖上述配置：读 mdo 取片单（奖项 / 导演 / 演员 / 年份 / 评分），再用 IMDb 到 M-Team 反查候选。
+> mdo 侧需已存在索引表 `movie_discover_index` / `movie_discover_credit`；未配置时会返回 `MDO_DB_HOST / MDO_DB_USER / MDO_DB_NAME 未配置`。
+
+### Feral 配置（SFTP 投递 watch 目录）
+
+在 `.env` 中填 Feral 共享 slot 的 SSH 账号（沿用 `domain/Username/Password` 也可以）：
+
+```ini
+FERAL_HOST=<slot>.feralhosting.com
+# Feral 的 SSH/SFTP 端口是 22222（不是 22）
+FERAL_PORT=22222
+FERAL_USER=<username>
+FERAL_PASSWORD=<password>
+FERAL_WATCH_DIR=private/rtorrent/watch
+```
+
+> 说明：Feral 为共享 slot、无 root，且**没有 FUSE**，因此不能用 `rclone mount`；本方案改为「SFTP 投递 `.torrent` 到 watch 目录」，
+> 由 rTorrent 自动加载。Feral 侧不需要在系统内安装额外组件。
+
+### 数据与判重
+
+`downloads` 表新增 4 列，用于「是否下载过 / 下载时间 / 影片信息 / 下载位置」：
+
+| 列 | 含义 |
+|---|---|
+| `downloader` | `qb`（本机）或 `feral` |
+| `torrent_id` | M-Team 种子 id（**判重主键**） |
+| `imdb_id` | 影片 IMDb id（仅作元数据展示，**不参与判重**） |
+| `movie_title` | 影片名称 |
+
+- **是否下载过**：按 `torrent_id` 命中即视为已下载过（本地 / Feral 都算），`/api/discover/search` 结果中返回 `downloaded: true`。
+- **下载时间**：`added_at`。
+- **做种同步隔离**：`syncFromQb()` 只同步 / 清理 `downloader='qb'` 的行，**不会误删 Feral 行**。
 
 ## 环境要求
 
@@ -115,6 +181,7 @@ npm run qb:webui-entry -- --disable   # 还原为 qB 内置 WebUI
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| GET | `/discover` | 影片发现搜索界面（单页 HTML，奖项 / 导演 / 演员 / 年份 / 评分 5 个 Tab） |
 | GET | `/health` | 检查 DB 与 qBittorrent 连通性 |
 | GET | `/api/torrents` | 列出 qB 当前任务 |
 | POST | `/api/torrents` | 手动添加种子 |
@@ -128,6 +195,10 @@ npm run qb:webui-entry -- --disable   # 还原为 qB 内置 WebUI
 | POST | `/api/scheduler/tick` | 立即跑一轮（默认 `force=1` 强制；`?force=0` 按到期判断） |
 | GET | `/api/matched` | 命中记录（可按 `status` / `ruleId` 过滤） |
 | GET | `/api/candidates` | 候选 rss 条目（调试用） |
+| GET | `/api/discover/facets` | 片单筛选维度：奖项 / 结果 + 年份 + 各评分来源区间（含计数） |
+| GET | `/api/discover/people` | 演职员自动补全（`?role=director\|actor&q=&limit=`） |
+| POST | `/api/discover/search` | 按 `source` 取片单 → M-Team 按 IMDb 反查 → 聚合候选（只读，标注 `downloaded`） |
+| POST | `/api/discover/download` | 下发单个候选：`{ target:'local'\|'feral', torrentId, ... }`，见下节 |
 | GET | `/api/downloads` | 本地下载/做种记录（可按 `siteId` / `state` / `limit` 过滤） |
 | POST | `/api/downloads/sync` | 立即从 qB 同步一次做种状态 |
 | GET | `/api/seed/status` | 各站分享率聚合 + 告警（仅告警） |
@@ -195,7 +266,7 @@ npm run test:match    # 规则匹配（优先读 /tmp/mteam-sample.xml，回退 
 - **P3** ✅ 规则引擎 + 自动下发（规则 CRUD / 匹配 / 命中去重 / 真实下发已端到端验证）
 - **P3.5** ✅ 定时轮询（后台调度器：按站 `poll_interval_sec` 到期自动「抓取 → 评估 → 下发」）
 - **P4** ✅ 做种/分享率/免费种管理器（qB 状态同步 + 分享率告警 + H&R 时长保护 + 人工确认清理 + 按站策略）
-- **P4.5** ✅ 影片发现与搜索（mdo 榜单 → M-Team 按 IMDb 反查 → `/discover` 预览 + 一键下载到 qB）
+- **P4.5** ✅ 影片发现与搜索（mdo 榜单 → M-Team 按 IMDb 反查 → `/discover` 预览 + 一键下载，支持**本机 qB / Feral ruTorrent 双下载目标** + 判重）
 - **P5** Web UI（规则 CRUD、任务列表、历史、实时进度）
 - **P6** 通知（飞书）+ 磁盘守卫
 

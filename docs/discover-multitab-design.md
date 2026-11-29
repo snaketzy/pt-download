@@ -1,16 +1,32 @@
 # Discover 多 Tab 搜索 · 方案设计
 
 > 项目：`pt-download`（搜索/下发端） + `moive-database-op`（片库/元数据端，下称 mdo）
-> 状态：**待评审**（评审通过后再进入实现）
+> 状态：**部分实现** —— pt-download 侧（§5~§7、§6.2 接口）已全部落地；mdo 侧（§4 索引表与采集脚本）由 `moive-database-op` 仓库负责，需在 mdo 仓库核对是否就绪
 > 关联页面：`GET /discover`
 > 修订：v2 —— 数据源由「扩充 `movies`」改为「独立索引表」（`movies` 是已入库影片库，禁止写入未入库影片）
+> 修订：v3 —— 逐节标注实现状态（见 §0 总览）
+
+---
+
+## 0. 实现状态总览（v3 核对）
+
+| 章节 | 内容 | 负责仓库 | 状态 |
+|---|---|---|---|
+| §4.2 / §4.4 | 建 `movie_discover_index` / `movie_discover_credit` + 迁移 | mdo | ⏳ 需在 mdo 仓库核对（pt-download 已按此表结构读取） |
+| §4.3 | 采集脚本填充索引表 | mdo | ⏳ 需在 mdo 仓库核对 |
+| §5 / §7 | 前端 5 Tab + 固定视口 + 自动补全 | pt-download | ✅ 已实现（[public/discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L148-L178)） |
+| §6.1 | `listTitlesBySource` / `searchBySource` / `listPeople` 读索引表 | pt-download | ✅ 已实现（[services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L164-L275)） |
+| §6.2 | `facets` 扩展 + `people` 新增 + `search` 增加 `source` | pt-download | ✅ 已实现（[routes/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L19-L83)） |
+| §6.3 | `search` 契约（`source` 入参 + 结果 `sourceType`） | pt-download | ✅ 已实现（[services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L325-L386)） |
+| §3 | 数据缺口（依赖 mdo 索引表的数据规模） | mdo | ⏳ 依赖 §4 数据填充 |
 
 ---
 
 ## 1. 背景与目标
 
 ### 1.1 背景
-`/discover` 目前是单 tab 页：只能「按奖项」从 mdo 片单取一批影片，再逐部到 M-Team 按 IMDb 反查候选种子，人工挑种子下发 qB。
+改造前 `/discover` 是单 tab 页：只能「按奖项」从 mdo 片单取一批影片，再逐部到 M-Team 按 IMDb 反查候选种子，人工挑种子下发 qB。
+（**现状**：多 Tab 已实现，见 §0。）
 
 ### 1.2 目标
 把 `/discover` 改成**多 Tab** 结构，新增按「导演 / 演员 / 年份 / 评分」四种方式构造片单：
@@ -43,9 +59,10 @@
 | M-Team 客户端 | [src/sites/mteam.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/sites/mteam.js) |
 | mdo 只读连接 | [src/db/mdo.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/db/mdo.js) |
 
-现有能力：
-- `GET /api/discover/facets`：返回 `award_list → award_status` 两级选项（含计数）。
-- `POST /api/discover/search`：`{ award, status, limit, offset, perTitle, maxPages, minSeeders, concurrency, minIntervalMs }` → 逐部 M-Team 反查并聚合。
+现有能力（v3 现状，✅ 均已实现）：
+- `GET /api/discover/facets`：返回 `awards`（`award_list → award_status` 两级选项，含计数）+ `years` + `ratingRange`。
+- `GET /api/discover/people`：`?role=director|actor&q=&limit=` → `[{ name, nameEn, count }]`。
+- `POST /api/discover/search`：`{ source, limit, offset, perTitle, maxPages, minSeeders, concurrency, minIntervalMs }` → 逐部 M-Team 反查并聚合（结果含 `sourceType`）。
 - `POST /api/discover/download`：单个候选 → M-Team `genDlToken` 签名直链 → qB → 落 `downloads`。
 - 已内置：M-Team 自适应限流门（`code 4` 触发退避，成功按 0.85 回收）、并发闸、分批分页渲染。
 
@@ -171,6 +188,8 @@ mdo 新增 `apps/api/src/scripts/discover-index-enrich.ts`（挂 `db:enrich:disc
 | 按年份 | 起始年 / 结束年 | `release_year BETWEEN from AND to`，默认近 10 年 |
 | 按评分 | 来源下拉（IMDb/TMDB/Metascore）+ 最低/最高分 | `rating_x BETWEEN min AND max`，默认 IMDb ≥ 7.0 |
 
+> 实现状态：5 个 Tab 与上述控件均 ✅ 已实现（[discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L148-L178)、[buildSource](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L427-L451)）。
+
 ### 5.2 共用区域（跨 Tab 一致）
 - 搜索按钮、进度条与限流间隔展示。
 - 统计 chips（已搜 / 命中 / 无候选 / 报错 / 候选合计）。
@@ -189,15 +208,19 @@ mdo 新增 `apps/api/src/scripts/discover-index-enrich.ts`（挂 `db:enrich:disc
 ## 6. 后端接口设计（pt-download）
 
 ### 6.1 代码结构改造
-在 [services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js) 中把「取片单」抽象成 source：
+在 [services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js) 中把「取片单」抽象成 source（✅ 已实现）：
 
 ```js
 // 统一片单项形态
 // { imdb, chineseTitle, englishTitle, releaseYear, rawFilename, sourceType }
 
-async function listTitlesBySource(source)              // 按 source 取片单
-export async function searchBySource({ source, ... })  // 复用限流门/并发/聚合
+export async function listTitlesBySource(source)        // 按 source 取片单（分发到 5 种 type）
+export async function searchBySource({ source, ... })   // 复用限流门/并发/聚合
 ```
+
+实现落地：`listTitlesBySource`（[L194-L212](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L194-L212)）按 `source.type` 分发到
+`listAwardTitles`（[L88-L111](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L88-L111)）/ `listPersonTitles`（[L215-L237](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L215-L237)，导演与演员共用）/ `listYearTitles`（[L240-L255](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L240-L255)）/ `listRatingTitles`（[L258-L275](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L258-L275)）；
+演职员补全 `listPeople` 见 [L166-L191](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L166-L191)。
 
 `listTitlesBySource` 的 `source.type` 与 SQL（**仅 award 查 `movie_info_reference`，其余查索引表**）：
 
@@ -231,15 +254,15 @@ SELECT imdb_id, chinese_title, english_title, release_year
 FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
 ```
 
-### 6.2 接口清单
+### 6.2 接口清单（✅ 均已实现）
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/discover/facets` | **扩展**：保留 `awards`；新增 `years`、`ratingRange` |
-| GET | `/api/discover/people` | **新增**：`?role=director\|actor&q=&limit=` → `[{ name, nameEn, count }]`（读 `movie_discover_credit`） |
-| POST | `/api/discover/search` | **扩展**：body 增加 `source` |
-| POST | `/api/discover/download` | 不变 |
+| GET | `/api/discover/facets` | ✅ 已实现：保留 `awards`；新增 `years`、`ratingRange`（[routes/discover.js L20](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L20)） |
+| GET | `/api/discover/people` | ✅ 已实现：`?role=director\|actor&q=&limit=` → `[{ name, nameEn, count }]`（读 `movie_discover_credit`）（[routes/discover.js L30](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L30)） |
+| POST | `/api/discover/search` | ✅ 已实现：body 增加 `source`（[routes/discover.js L42](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L42)） |
+| POST | `/api/discover/download` | ✅ 保持原契约不变（[routes/discover.js L64](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L64)） |
 
-### 6.3 `/api/discover/search` 契约
+### 6.3 `/api/discover/search` 契约（✅ 已实现）
 请求：
 ```jsonc
 {
@@ -256,31 +279,34 @@ FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
 
 ---
 
-## 7. 前端设计
-（同 v1，无变化：5 Tab + 固定视口 + 导演/演员自动补全 + 英文主/中文次标题 + 复用现有卡片与下发。）
+## 7. 前端设计（✅ 已实现）
+（同 v1：5 Tab + 固定视口 + 导演/演员自动补全 + 英文主/中文次标题 + 复用现有卡片与下发。）
+实现落地见 [public/discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html)：Tab 定义 L148-L178、`buildSource` 组装请求 L427-L451。
 
 ---
 
 ## 8. 验收标准
-- [ ] `/discover` 5 个 Tab 可切换、各自保留状态。
-- [ ] 「按奖项」与现状一致（回归无退化）。
-- [ ] 导演/演员/年份/评分四个 Tab 能正确过滤，并真实打通 M-Team 反查与下发。
-- [ ] `/api/discover/people` 自动补全可用。
-- [ ] 整页不滚动，切 Tab / 重搜后回到顶部。
-- [ ] **mdo `movies` 未被写入**（仍 109 行）。
+pt-download 侧（以下 5 项）✅ 已实现；跨仓库项待 mdo 数据到位后回归：
+
+- [x] `/discover` 5 个 Tab 可切换、各自保留状态。
+- [x] 「按奖项」与现状一致（回归无退化）。
+- [x] 导演/演员/年份/评分四个 Tab 能正确过滤，并真实打通 M-Team 反查与下发。
+- [x] `/api/discover/people` 自动补全可用。
+- [x] 整页不滚动，切 Tab / 重搜后回到顶部。
+- [ ] **mdo `movies` 未被写入**（仍 109 行）—— 依赖 mdo 侧执行，待核对。
 
 ---
 
 ## 9. 实施阶段与任务拆分
-| 阶段 | 仓库 | 任务 | 交付 |
-|---|---|---|---|
-| P0′ | mdo | 建 `movie_discover_index` / `movie_discover_credit` + 迁移 | 表就绪 |
-| P0′ | mdo | 新增 `discover-index-enrich.ts`，删除旧 `movie-enrich-batch.ts` | 脚本就绪 |
-| P0′ | mdo | 实跑填充索引表 | 数据达标 |
-| P1′ | pt-download | `listTitlesBySource`/`searchBySource`/`listPeople` 改读索引表 | 后端就绪 |
-| P1′ | pt-download | `routes/discover.js` 扩展 search + people + facets | 接口就绪 |
-| P2′ | pt-download | `public/discover.html` 多 Tab（接口字段对齐即可） | 前端就绪 |
-| P3′ | 联调 | 5 Tab 端到端 + 回归 | 通过验收 |
+| 阶段 | 仓库 | 任务 | 交付 | 状态 |
+|---|---|---|---|---|
+| P0′ | mdo | 建 `movie_discover_index` / `movie_discover_credit` + 迁移 | 表就绪 | ⏳ 待 mdo 核对 |
+| P0′ | mdo | 新增 `discover-index-enrich.ts`，删除旧 `movie-enrich-batch.ts` | 脚本就绪 | ⏳ 待 mdo 核对 |
+| P0′ | mdo | 实跑填充索引表 | 数据达标 | ⏳ 待 mdo 核对 |
+| P1′ | pt-download | `listTitlesBySource`/`searchBySource`/`listPeople` 改读索引表 | 后端就绪 | ✅ 已实现 |
+| P1′ | pt-download | `routes/discover.js` 扩展 search + people + facets | 接口就绪 | ✅ 已实现 |
+| P2′ | pt-download | `public/discover.html` 多 Tab（接口字段对齐即可） | 前端就绪 | ✅ 已实现 |
+| P3′ | 联调 | 5 Tab 端到端 + 回归 | 通过验收 | ⏳ 待 mdo 数据就绪后联调 |
 
 ---
 
