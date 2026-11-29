@@ -39,13 +39,13 @@ export const config = {
     password: process.env.MDO_DB_PASSWORD || '',
     database: process.env.MDO_DB_NAME || '',
   },
-  // Feral 共享 seedbox：通过 SFTP 把 .torrent 投递到 rTorrent 的 watch 目录自动加载。
+  // Feral 共享 seedbox：通过 SFTP 把 .torrent 投递到 Transmission 的 watch 目录自动加载。
   // 兼容 .env 里已有的 domain/Username/Password 写法（与 FERAL_* 二选一即可）。
   feral: {
     host: process.env.FERAL_HOST || process.env.domain || '',
     port: toInt(process.env.FERAL_PORT, 22),
     user: process.env.FERAL_USER || process.env.Username || '',
     password: process.env.FERAL_PASSWORD || process.env.Password || '',
-    watchDir: (process.env.FERAL_WATCH_DIR || 'private/rtorrent/watch').replace(/\/+$/, ''),
+    watchDir: (process.env.FERAL_WATCH_DIR || 'private/transmission/watch').replace(/\/+$/, ''),
   },
 };

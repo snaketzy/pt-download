@@ -1,6 +1,6 @@
 import { mdoPool, mdoEnabled } from '../db/mdo.js';
 import { search as mteamSearch, normalizeTorrent, genDownloadUrl } from '../sites/mteam.js';
-import { upsertDownload, getDownloadByTorrentId, listDownloadedTorrentIds } from '../repositories/downloads.js';
+import { upsertDownload, listDownloadedTorrentIds } from '../repositories/downloads.js';
 import * as qb from './qbittorrent.js';
 import * as feral from './feral.js';
 
@@ -406,7 +406,8 @@ async function waitForTorrentAdded(before, title, { tries = 12, delayMs = 700 } 
 }
 
 // 手动下发单个候选：M-Team 生成带签名的下载直链 → 交给目标下载器 → 写入 downloads 表。
-// target: 'local'(默认, qBittorrent) | 'feral'(SFTP 投递到 ruTorrent watch 目录)。
+// target: 'local'(默认, qBittorrent) | 'feral'(SFTP 投递到 Transmission watch 目录)。
+// 不判重：同一候选允许反复下发（换目标 / 重投），重复投递由下载器自身按 infohash 去重。
 // 与规则引擎的 dispatch 不同：条目来自主动搜索而非 RSS，没有 rss_item_id，
 // 因此只落 downloads，不写 matched_items（后者唯一键依赖 rule_id + rss_item_id）。
 export async function downloadCandidate({
@@ -423,18 +424,6 @@ export async function downloadCandidate({
 } = {}) {
   if (!torrentId) throw new Error('缺少 torrentId');
   if (target !== 'local' && target !== 'feral') throw new Error(`未知下载目标: ${target}`);
-
-  // 判重：同一 M-Team 种子已下发过（本地或 Feral）则直接返回，避免重复下载。
-  const existing = await getDownloadByTorrentId(torrentId);
-  if (existing) {
-    return {
-      ok: true,
-      duplicate: true,
-      hash: existing.hash,
-      name: existing.name,
-      downloader: existing.downloader,
-    };
-  }
 
   const url = await genDownloadUrl(torrentId);
   const tagStr = Array.isArray(tags) ? tags.join(',') : tags;

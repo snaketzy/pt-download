@@ -2,7 +2,7 @@ import { Client } from 'ssh2';
 import { config } from '../config.js';
 import { parseTorrent } from '../lib/torrent.js';
 
-// Feral 共享 seedbox：把 .torrent 通过 SFTP 写入 rTorrent 的 watch 目录，由 ruTorrent 自动加载。
+// Feral 共享 seedbox：把 .torrent 通过 SFTP 写入 Transmission 的 watch 目录，由 Transmission 自动加载。
 // 共享 slot 无 root、无 FUSE，故不走 mount / rclone；只需 SSH 账号即可。
 
 export function isEnabled() {
@@ -29,7 +29,7 @@ async function fetchTorrent(url, { timeoutMs = 30000 } = {}) {
   }
 }
 
-// 先写 .part 再 rename，避免 rTorrent 读到写了一半的种子文件。
+// 先写 .part 再 rename，避免 Transmission 读到写了一半的种子文件。
 function upload(buffer, remoteName) {
   assertEnabled();
   const { host, port, user, password, watchDir } = config.feral;

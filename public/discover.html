@@ -131,7 +131,7 @@
 <body>
 <header>
   <h1>PT-Download <b>·</b> 发现</h1>
-  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可下发到本机 qBittorrent 或 Feral ruTorrent</span>
+  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可下发到本机 qBittorrent 或 Feral Transmission</span>
 </header>
 <nav class="tabs" id="tabs"></nav>
 <main id="main"></main>
@@ -289,19 +289,14 @@ function candidateHTML(c, f) {
     ' data-free="' + esc(c.freeType || 'none') + '"' +
     ' data-imdb="' + esc((f && f.imdb) || c.imdb || '') + '"' +
     ' data-movie="' + esc((f && (f.englishTitle || f.chineseTitle)) || '') + '"';
-  let act;
-  if (c.downloaded) {
-    act = '<div class="act"><div class="split"' + dataAttrs + '>' +
-      '<button class="dl done" disabled>已下载</button></div></div>';
-  } else {
-    act = '<div class="act"><div class="split"' + dataAttrs + '>' +
-      '<button class="dl" data-target="local">本地下载</button>' +
-      '<button class="dl-toggle" title="选择下载目标（本地 / Feral）">▾</button>' +
-      '<div class="dl-menu" hidden>' +
-      '<button class="dl-item" data-target="local">本地 · qBittorrent</button>' +
-      '<button class="dl-item" data-target="feral">Feral · ruTorrent</button>' +
-      '</div></div></div>';
-  }
+  // 下载按钮始终可点：已下载的候选仍允许重复下载（是否已下载由标题行的「已下载」徽章标示）。
+  const act = '<div class="act"><div class="split"' + dataAttrs + '>' +
+    '<button class="dl" data-target="local">本地下载</button>' +
+    '<button class="dl-toggle" title="选择下载目标（本地 / Feral）">▾</button>' +
+    '<div class="dl-menu" hidden>' +
+    '<button class="dl-item" data-target="local">本地 · qBittorrent</button>' +
+    '<button class="dl-item" data-target="feral">Feral · Transmission</button>' +
+    '</div></div></div>';
   return '<div class="cand">' + poster +
     '<div><div class="t">' + esc(c.title) + '</div><div class="b">' + badges(c) + '</div></div>' +
     '<div class="r"><div class="size">' + fmtGiB(c.sizeGiB) + '</div>' +
@@ -390,7 +385,7 @@ function closeDlMenus() {
   document.querySelectorAll('.dl-menu').forEach((m) => { m.hidden = true; });
 }
 
-// 单个候选下发：target='local' 走本机 qB，target='feral' 走 Feral 上的 ruTorrent。
+// 单个候选下发：target='local' 走本机 qB，target='feral' 走 Feral 上的 Transmission。
 async function downloadOne(split, target) {
   if (!split || split.dataset.busy) return;
   const primary = split.querySelector('.dl');
@@ -411,10 +406,16 @@ async function downloadOne(split, target) {
     });
     if (!data.ok) throw new Error(data.error || '下发失败');
     const where = data.downloader === 'feral' ? 'Feral' : '本地';
-    primary.textContent = data.duplicate ? '已存在' : '已添加·' + where;
+    primary.textContent = '已添加·' + where;
     primary.classList.add('done');
-    const toggle = split.querySelector('.dl-toggle');
-    if (toggle) toggle.disabled = true;
+    // 短暂提示后恢复为可再次点击：支持对同一种子重复下载（如换目标、重投）。
+    setTimeout(() => {
+      primary.classList.remove('done');
+      primary.textContent = oldText;
+      primary.disabled = false;
+      const t = split.querySelector('.dl-toggle');
+      if (t) t.disabled = false;
+    }, 1600);
   } catch (err) {
     primary.textContent = oldText;
     primary.disabled = false;

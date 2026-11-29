@@ -103,13 +103,6 @@ export async function upsertDownload(d = {}) {
   );
 }
 
-// 判重：按 M-Team 种子 id 查是否已下发过（本地/Feral 都算）。
-export async function getDownloadByTorrentId(torrentId) {
-  if (!torrentId) return null;
-  const [rows] = await pool.query(`SELECT ${COLUMNS} FROM downloads WHERE torrent_id = ? LIMIT 1`, [String(torrentId)]);
-  return parseDownload(rows[0]);
-}
-
 // 供搜索界面标注「已下载」：一次性取回已下载的 torrent_id 集合。
 // 「已下载」的粒度是「种子」而非「影片」，故只按 M-Team 种子 id 精确匹配，不用 imdb_id 兜底。
 export async function listDownloadedTorrentIds() {
