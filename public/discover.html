@@ -114,6 +114,9 @@
   .cand .act button{padding:7px 14px;font-size:12px;min-width:72px}
   .cand .act button.done{background:transparent;border:1px solid var(--ok);color:var(--ok);cursor:default;opacity:1}
   .cand .act button.fail{background:var(--err)}
+  /* 部署开关关闭「本地下载」时的灰置态（VPS 未接 qBittorrent） */
+  .cand .act button:disabled{opacity:.4;cursor:not-allowed}
+  .cand .act .dl-menu button.dl-item:disabled{color:var(--muted);cursor:not-allowed}
   /* 下载目标分裂按钮：主按钮=本地下载，右侧 ▾ 展开选择 Feral */
   .split{position:relative;display:flex}
   .split .dl{border-radius:8px 0 0 8px}
@@ -171,6 +174,8 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtGiB = (g) => (g == null ? '-' : (g >= 100 ? g.toFixed(0) : g.toFixed(2)) + ' GiB');
+// 后端注入的部署开关：未接入 qBittorrent 的部署（如 VPS）会置 localDownloadEnabled=false
+const LOCAL_DL_ENABLED = !(window.__PT_FLAGS__ && window.__PT_FLAGS__.localDownloadEnabled === false);
 
 let facets = [];          // 奖项 → 结果 选项（来自 /api/discover/facets）
 let activeKey = 'award';
@@ -338,11 +343,14 @@ function candidateHTML(c, f) {
     ' data-imdb="' + esc((f && f.imdb) || c.imdb || '') + '"' +
     ' data-movie="' + esc((f && (f.englishTitle || f.chineseTitle)) || '') + '"';
   // 下载按钮始终可点：已下载的候选仍允许重复下载（是否已下载由标题行的「已下载」徽章标示）。
+  // 部署开关关闭「本地下载」时，主按钮与「本地 · qBittorrent」置灰不可用（Feral 分支照常）。
+  const localOff = LOCAL_DL_ENABLED ? '' : ' disabled';
+  const localTip = LOCAL_DL_ENABLED ? '' : ' title="该部署未接入 qBittorrent，本机下载不可用"';
   const act = '<div class="act"><div class="split"' + dataAttrs + '>' +
-    '<button class="dl" data-target="local">本地下载</button>' +
+    '<button class="dl" data-target="local"' + localOff + localTip + '>本地下载</button>' +
     '<button class="dl-toggle" title="选择下载目标（本地 / Feral）">▾</button>' +
     '<div class="dl-menu" hidden>' +
-    '<button class="dl-item" data-target="local">本地 · qBittorrent</button>' +
+    '<button class="dl-item" data-target="local"' + localOff + '>本地 · qBittorrent' + (LOCAL_DL_ENABLED ? '' : '（不可用）') + '</button>' +
     '<button class="dl-item" data-target="feral">Feral · Transmission</button>' +
     '</div></div></div>';
   return '<div class="cand">' + poster +
@@ -460,13 +468,13 @@ async function downloadOne(split, target) {
     setTimeout(() => {
       primary.classList.remove('done');
       primary.textContent = oldText;
-      primary.disabled = false;
+      primary.disabled = !LOCAL_DL_ENABLED;
       const t = split.querySelector('.dl-toggle');
       if (t) t.disabled = false;
     }, 1600);
   } catch (err) {
     primary.textContent = oldText;
-    primary.disabled = false;
+    primary.disabled = !LOCAL_DL_ENABLED;
     primary.classList.add('fail');
     toast('下发失败：' + err.message);
     setTimeout(() => primary.classList.remove('fail'), 2500);

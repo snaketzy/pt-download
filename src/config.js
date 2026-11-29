@@ -28,6 +28,11 @@ export const config = {
     enabled: (process.env.POLL_ENABLED ?? 'true') !== 'false',
     tickSec: Math.max(10, toInt(process.env.POLL_TICK_SEC, 60)),
   },
+  // 影片发现的「本地下载」开关：未接入 qBittorrent 的部署（如 VPS）置 false，
+  // 前端禁用「本地下载 / 本地 · qBittorrent」，后端拒绝 target=local。
+  discover: {
+    localDownloadEnabled: (process.env.LOCAL_DOWNLOAD_ENABLED ?? 'true') !== 'false',
+  },
   mteam: {
     apiKey: process.env.MTEAM_API_KEY || '',
     apiBase: (process.env.MTEAM_API_BASE || 'https://api.m-team.cc/api').replace(/\/+$/, ''),

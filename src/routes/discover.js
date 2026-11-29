@@ -1,15 +1,21 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { config } from '../config.js';
 import { searchBySource, downloadCandidate, listFacets, listPeople } from '../services/discover.js';
 
 const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../public/discover.html');
+
+// 把部署开关注入页面，供前端决定是否禁用「本地下载」按钮。
+const FLAGS = `<script>window.__PT_FLAGS__ = ${JSON.stringify({
+  localDownloadEnabled: config.discover.localDownloadEnabled,
+})};</script>`;
 
 export default async function discoverRoutes(app) {
   // 搜索界面（深色单页，无外部依赖）
   app.get('/discover', async (_req, reply) => {
     try {
-      const html = await readFile(PAGE, 'utf8');
+      const html = (await readFile(PAGE, 'utf8')).replace('<body>', `<body>\n${FLAGS}`);
       return reply.type('text/html; charset=utf-8').send(html);
     } catch (err) {
       return reply.code(500).send(`读取页面失败: ${err.message}`);
@@ -64,6 +70,9 @@ export default async function discoverRoutes(app) {
   app.post('/api/discover/download', async (req, reply) => {
     const { target, torrentId, title, sizeBytes, freeType, savePath, category, tags, imdbId, movieTitle } =
       req.body ?? {};
+    if ((target ?? 'local') === 'local' && !config.discover.localDownloadEnabled) {
+      return reply.code(400).send({ ok: false, error: '本机下载已禁用（该部署未接入 qBittorrent）' });
+    }
     try {
       return await downloadCandidate({
         target,

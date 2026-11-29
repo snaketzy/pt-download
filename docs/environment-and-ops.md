@@ -67,3 +67,41 @@ prepend-rules:
 - **修复**：按「第 3 节约定」把 `45.32.56.92/32` 加入 `DIRECT` 直连（`Merge.yaml` + 热重载）。
 - **验证**：本机直连 3306 拿到 `N\x00\x00\x00\n5.7.44-log`；后端 `/api/discover/facets` 返回真实数据（奥斯卡 287 部 …）；前端 `:5178/api/discover/facets` → 200。
 - **池自愈说明**：`mdoPool`（`src/db/mdo.js`，`mysql2.createPool`）在连接报错后由池丢弃死连接，代理改直连生效后新查询自动取到可用连接，**无需重启后端**。
+
+## 5. 生产部署：Vultr（pt.laybackzzz.com，2026-11-30）
+
+> 与本地 Mac 开发环境并存；本节只描述服务器侧。进度与逐步记录见 [docs/deploy-vultr-progress.md](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/docs/deploy-vultr-progress.md)。
+
+| 项 | 值 |
+|---|---|
+| 主机 | Vultr `45.32.56.92`（BT 面板 · Debian 12 · node v24.22.1 · pm2 7.1.1） |
+| 代码目录 | `/opt/pt-download`（本机 `tar \| ssh` 直传，不在服务器上 git） |
+| 进程 | pm2 `pt-download` → `node src/server.js`，监听 `127.0.0.1:6178` |
+| 数据库 | 同机 MySQL 5.7.44，库 `pt_download`，低权限账号 `pt_download@localhost` |
+| 反向代理 | BT nginx vhost `pt.laybackzzz.com.conf`（listen 80 → `127.0.0.1:6178`） |
+| 对外 | Cloudflare 代理（橙云）→ 源站 nginx:80（Flexible SSL），与 `op/wdm/openlist.laybackzzz.com` 同一模式 |
+
+约定与要点：
+
+- 服务器 `.env` 的 `DB_HOST` 与 `MDO_DB_HOST` 均用 **`127.0.0.1`**（与库同主机，勿写公网 IP）。
+- 依赖用 `npm ci --omit=dev`：生产只需后端 Fastify，`/discover` 由后端直接提供，**不装 vite**。
+- **未接 qB，且不轮询**：服务器 `POLL_ENABLED=false`——Vultr 只当公网「查看 + 发现搜索」入口，**不抓 RSS**，避免与本机实例重复抓取同一 M-Team RSS。
+  「轮询 → 规则评估 → 下发」的角色留在**本机 Mac 实例**（它有 qB）。`/discover` 的 **Feral 下载不受影响**（SFTP 投递，与 qB、与调度器均解耦）。
+  后端仍可手动踢一轮：`POST /api/scheduler/tick`（该端点不依赖开关）。
+- **`LOCAL_DOWNLOAD_ENABLED=false`（服务器已设）**：`/discover` 的「本地下载 / 本地 · qBittorrent」按钮置灰禁用，`POST /api/discover/download {target:'local'}` 返回 `400`；**Feral 分支照常**。
+  实现：`src/config.js` 读开关 → `/discover` 路由注入 `window.__PT_FLAGS__` → 前端 `LOCAL_DL_ENABLED` 控制按钮；本机开发环境默认 `true`（不设即开启）。
+- Vultr MySQL root 密码由 BT 面板加密存于 `/www/server/panel/data/db/panel.db`（`BT-0x:` 前缀，用面板自带 `PluginLoader.db_decrypt` 解密）；部署时为项目另建低权限账号，不直接用 root。
+
+运维命令：
+
+```bash
+pm2 restart pt-download          # 重启后端
+pm2 logs pt-download             # 查看日志
+# 改 nginx 后：
+/www/server/nginx/sbin/nginx -t && /etc/init.d/nginx reload
+# 改 .env 后：重传 .env（chmod 600）再 pm2 restart pt-download
+```
+
+**已知限制（Cloudflare 100s 超时）**：经 Cloudflare 代理时，源站响应超过 100s 会返回 `524`。
+`/api/discover/search` 因 M-Team 限流单次可达数分钟，走公网域名会 524；**服务器本地直连 `127.0.0.1:6178` 不受影响**。
+若需公网长请求，可选方案：把该记录改为 DNS only（灰云）并让源站在 443 直接终结 TLS——注意当前 443 已被 `sni-relay.py`（TMDB/TVDB 反代）占用，需先挪。
