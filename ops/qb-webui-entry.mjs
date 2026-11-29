@@ -234,7 +234,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const dest = opts.dest || DEFAULT_DEST;
   const discoverUrl =
-    opts.discoverUrl || `http://127.0.0.1:${config.server.port || 3000}/discover`;
+    opts.discoverUrl || `http://127.0.0.1:${config.server.port || 6178}/discover`;
 
   const cookie = await qbLogin();
 

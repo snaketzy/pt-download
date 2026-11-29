@@ -11,20 +11,41 @@
   }
   *{box-sizing:border-box}
   html{height:100%}
-  body{margin:0;height:100dvh;overflow:hidden;display:flex;flex-direction:column;
+  body{margin:0;height:100dvh;overflow:hidden;display:flex;
     background:var(--bg);color:var(--fg);
     font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
   a{color:inherit}
-  header{flex:0 0 auto;background:linear-gradient(180deg,#0b0b0f 60%,rgba(11,11,15,.85));
+  /* 左侧导航：品牌 + 模块菜单；右侧为当前选中模块的内容 */
+  .sidebar{flex:0 0 216px;display:flex;flex-direction:column;background:var(--panel);
+    border-right:1px solid var(--line);overflow-y:auto}
+  .sidebar .brand{padding:16px 20px;font-size:15px;font-weight:700;letter-spacing:.3px;
+    border-bottom:1px solid var(--line)}
+  .sidebar .brand b{color:var(--accent)}
+  .nav{display:flex;flex-direction:column;gap:2px;padding:10px}
+  .nav-item{width:100%;display:flex;align-items:center;gap:10px;background:transparent;color:var(--muted);
+    border:0;border-radius:8px;padding:10px 12px;font:inherit;font-size:13.5px;font-weight:600;
+    text-align:left;cursor:pointer;transition:background .15s,color .15s}
+  .nav-item:hover{background:var(--panel2);color:var(--fg);filter:none}
+  .nav-item.active{background:var(--panel2);color:var(--fg);box-shadow:inset 2px 0 0 var(--accent)}
+  .nav-item .dot{flex:0 0 auto;width:7px;height:7px;border-radius:2px;background:var(--accent)}
+  .content{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+  .module-bar{flex:0 0 auto;background:linear-gradient(180deg,#0b0b0f 60%,rgba(11,11,15,.85));
     border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-  header h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.3px}
-  header h1 b{color:var(--accent)}
-  header .sub{color:var(--muted);font-size:12px}
+  .module-bar h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.3px}
+  .module-bar .sub{color:var(--muted);font-size:12px}
   .tabs{flex:0 0 auto;display:flex;gap:2px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--line)}
   .tab{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;
     padding:12px 18px;font-size:13px;font-weight:600;cursor:pointer}
   .tab:hover{color:var(--fg);filter:none}
   .tab.active{color:var(--fg);border-bottom-color:var(--accent)}
+  /* 父级类目条：胶囊按钮，与子 Tab 的下划线样式区分 */
+  .cats{flex:0 0 auto;display:flex;gap:8px;align-items:center;padding:10px 24px;
+    background:var(--panel2);border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .cats .cats-label{color:var(--muted);font-size:11px;letter-spacing:.4px;margin-right:2px}
+  .cat{background:transparent;color:var(--muted);border:1px solid var(--line);border-radius:99px;
+    padding:6px 16px;font-size:13px;font-weight:600;cursor:pointer;transition:filter .15s}
+  .cat:hover{color:var(--fg);border-color:#3a3a46;filter:none}
+  .cat.active{background:var(--accent);border-color:var(--accent);color:#fff}
   main{flex:1;min-height:0;display:flex;flex-direction:column;width:100%;max-width:1400px;margin:0 auto;
     padding:14px 24px;overflow:hidden}
   .tabpanel{display:none;flex-direction:column;flex:1;min-height:0}
@@ -129,12 +150,21 @@
 </style>
 </head>
 <body>
-<header>
-  <h1>PT-Download <b>·</b> 发现</h1>
-  <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可下发到本机 qBittorrent 或 Feral Transmission</span>
-</header>
-<nav class="tabs" id="tabs"></nav>
-<main id="main"></main>
+<aside class="sidebar">
+  <div class="brand">PT-Download <b>·</b></div>
+  <nav class="nav" id="nav">
+    <button class="nav-item active" data-key="mteam"><span class="dot"></span>M-Team</button>
+  </nav>
+</aside>
+<div class="content">
+  <div class="module-bar">
+    <h1>M-Team</h1>
+    <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可下发到本机 qBittorrent 或 Feral Transmission</span>
+  </div>
+  <nav class="cats" id="cats"></nav>
+  <nav class="tabs" id="tabs"></nav>
+  <main id="main"></main>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -145,7 +175,12 @@ const fmtGiB = (g) => (g == null ? '-' : (g >= 100 ? g.toFixed(0) : g.toFixed(2)
 let facets = [];          // 奖项 → 结果 选项（来自 /api/discover/facets）
 let activeKey = 'award';
 const panels = {};        // key → 面板元素
-const state = {};         // key → { acc, running }
+const state = {};         // key → { acc, running, gen }
+
+// 父级类目：子 Tab（按奖项/导演/演员/年份/评分）当前都归属「电影」；
+// 其余类目待 mdo 索引表补 category 列与数据（后端未加列时对非「电影」降级为空）。
+const CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育'];
+let activeCategory = '电影';
 
 // 5 个 Tab 定义（过滤区 HTML 随 Tab 变化）。
 const TABS = [
@@ -203,16 +238,29 @@ function panelHTML(tab) {
   );
 }
 
-// —— 构建 Tab 与面板 ——
+// —— 构建类目条 / Tab 与面板 ——
+const catsEl = $('#cats');
 const tabsEl = $('#tabs');
 const mainEl = $('#main');
+
+// 父级类目条：胶囊按钮，选中态高亮。
+function renderCats() {
+  catsEl.innerHTML =
+    '<span class="cats-label">类目</span>' +
+    CATEGORIES.map(
+      (c) =>
+        '<button class="cat' + (c === activeCategory ? ' active' : '') +
+        '" data-cat="' + esc(c) + '">' + esc(c) + '</button>',
+    ).join('');
+}
+
 tabsEl.innerHTML = TABS.map((t) => '<button class="tab" data-key="' + t.key + '">' + esc(t.label) + '</button>').join('');
 for (const t of TABS) {
   const wrap = document.createElement('div');
   wrap.innerHTML = panelHTML(t);
   const panel = wrap.firstElementChild;
   panels[t.key] = panel;
-  state[t.key] = { acc: [], running: false };
+  state[t.key] = { acc: [], running: false, gen: 0 };
   mainEl.appendChild(panel);
 }
 
@@ -427,26 +475,39 @@ async function downloadOne(split, target) {
   }
 }
 
-// —— 按 Tab 组装 source ——
+// —— 按 Tab 组装 source（统一带上当前父级类目 category） ——
 function buildSource(panel, key) {
+  const category = activeCategory;
   if (key === 'award') {
-    return { type: 'award', award: panel.querySelector('.f-award').value, status: panel.querySelector('.f-status').value };
+    return {
+      type: 'award',
+      category,
+      award: panel.querySelector('.f-award').value,
+      status: panel.querySelector('.f-status').value,
+    };
   }
   if (key === 'director') {
-    return { type: 'director', person: panel.querySelector('.f-person').value.trim() };
+    return { type: 'director', category, person: panel.querySelector('.f-person').value.trim() };
   }
   if (key === 'actor') {
     return {
       type: 'actor',
+      category,
       person: panel.querySelector('.f-person').value.trim(),
       character: panel.querySelector('.f-character').value.trim(),
     };
   }
   if (key === 'year') {
-    return { type: 'year', yearFrom: +panel.querySelector('.f-yearFrom').value, yearTo: +panel.querySelector('.f-yearTo').value };
+    return {
+      type: 'year',
+      category,
+      yearFrom: +panel.querySelector('.f-yearFrom').value,
+      yearTo: +panel.querySelector('.f-yearTo').value,
+    };
   }
   return {
     type: 'rating',
+    category,
     ratingSource: panel.querySelector('.f-ratingSource').value,
     ratingMin: +panel.querySelector('.f-ratingMin').value,
     ratingMax: +panel.querySelector('.f-ratingMax').value,
@@ -466,6 +527,7 @@ async function runSearch(key) {
   }
 
   st.running = true;
+  const gen = st.gen;   // 本轮搜索代号：切换类目会自增 gen，使本轮结果作废
   const runBtn = panel.querySelector('.run');
   runBtn.disabled = true;
   runBtn.innerHTML = '<span class="spin"></span> 搜索中';
@@ -490,6 +552,7 @@ async function runSearch(key) {
   try {
     for (;;) {
       const data = await postJSON('/api/discover/search', { source, limit: 8, offset, perTitle, maxPages, minSeeders });
+      if (gen !== st.gen) return;   // 已切换类目：丢弃本轮（resetPanel 已清空面板）
       if (!data.ok) throw new Error(data.error || '未知错误');
       total = data.total;
       st.acc.push(...data.results);
@@ -502,20 +565,23 @@ async function runSearch(key) {
       box.appendChild(frag);
       renderStats(panel, st.acc);
       offset += data.count;
-      panel.querySelector('.barFill').style.width = Math.min(100, (offset / total) * 100).toFixed(1) + '%';
+      panel.querySelector('.barFill').style.width = Math.min(100, (offset / (total || 1)) * 100).toFixed(1) + '%';
       panel.querySelector('.pTxt').textContent = '已搜 ' + offset + ' / ' + total + ' 部 · 限流自适应间隔 ' + (data.interval ?? '-') + 'ms';
       if (data.count === 0 || offset >= total) break;
     }
     panel.querySelector('.pTxt').textContent = '完成：共 ' + total + ' 部';
     applySort(panel);
+    if (!box.querySelector('.film')) box.innerHTML = '<div class="empty">共 0 部符合条件的影片</div>';
   } catch (err) {
     panel.querySelector('.pTxt').innerHTML = '<span style="color:var(--err)">失败：' + esc(err.message) + '</span>';
     if (!st.acc.length) box.innerHTML = '<div class="empty">搜索失败</div>';
   } finally {
     clearInterval(timer);
-    st.running = false;
-    runBtn.disabled = false;
-    runBtn.textContent = '开始搜索';
+    if (gen === st.gen) {   // 面板未被重置才恢复按钮；已重置的由 resetPanel 收尾
+      st.running = false;
+      runBtn.disabled = false;
+      runBtn.textContent = '开始搜索';
+    }
   }
 }
 
@@ -574,6 +640,40 @@ function setupAutocomplete(input, list, role) {
   input.addEventListener('blur', () => setTimeout(close, 150));
 }
 
+// 空结果占位：非「电影」类目索引数据未接入时给出说明。
+function emptyPlaceholder() {
+  return activeCategory === '电影'
+    ? '填写条件后点击「开始搜索」'
+    : '「' + esc(activeCategory) + '」类目索引数据尚未接入，搜索将返回空结果';
+}
+
+// 重置单个面板：作废在途搜索（gen+1），清空结果与统计，恢复按钮与占位文案。
+function resetPanel(key) {
+  const panel = panels[key];
+  const st = state[key];
+  st.gen += 1;
+  st.running = false;
+  st.acc = [];
+  const runBtn = panel.querySelector('.run');
+  runBtn.disabled = false;
+  runBtn.textContent = '开始搜索';
+  panel.querySelector('.progress').classList.remove('on');
+  panel.querySelector('.barFill').style.width = '0';
+  panel.querySelector('.pTxt').textContent = '搜索中…';
+  panel.querySelector('.pTime').textContent = '';
+  panel.querySelector('.stats').innerHTML = '';
+  panel.querySelector('.expandAll').textContent = '全部展开';
+  panel.querySelector('.results').innerHTML = '<div class="empty">' + emptyPlaceholder() + '</div>';
+}
+
+// 切换父级类目：数据域变化，作废并清空各 Tab 的缓存结果。
+function setCategory(cat) {
+  if (cat === activeCategory) return;
+  activeCategory = cat;
+  renderCats();
+  for (const key of Object.keys(panels)) resetPanel(key);
+}
+
 // —— Tab 切换：各自保留条件与结果，结果区回到顶部 ——
 function activate(key) {
   activeKey = key;
@@ -624,6 +724,18 @@ for (const t of TABS) {
   if (key === 'award') panel.querySelector('.f-award').addEventListener('change', () => fillStatus(panel));
 }
 
+catsEl.addEventListener('click', (e) => {
+  const b = e.target.closest('.cat');
+  if (b) setCategory(b.dataset.cat);
+});
+
+// 左侧导航：切换选中项（当前仅「M-Team」一项，对应右侧影片发现模块）。
+$('#nav').addEventListener('click', (e) => {
+  const b = e.target.closest('.nav-item');
+  if (!b) return;
+  document.querySelectorAll('.nav-item').forEach((n) => n.classList.toggle('active', n === b));
+});
+
 tabsEl.addEventListener('click', (e) => {
   const b = e.target.closest('.tab');
   if (b) activate(b.dataset.key);
@@ -634,6 +746,7 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.split')) closeDlMenus();
 });
 
+renderCats();
 activate('award');
 loadFacets();
 </script>

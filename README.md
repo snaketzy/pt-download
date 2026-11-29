@@ -20,9 +20,9 @@ PT 站点 RSS (带 passkey) --> Poller/Scheduler --> Parser --> Normalizer --> D
 进度状态保存在内存中，**重启后首轮会把所有启用站点视为到期并补跑一次**；重复下载由 `rss_items` 与 `matched_items` 的唯一键兜底。
 
 ```bash
-curl -s http://127.0.0.1:3000/api/scheduler                    # 查看调度器与各站状态
-curl -s -X POST "http://127.0.0.1:3000/api/scheduler/tick"     # 立即跑一轮（强制）
-curl -s -X POST "http://127.0.0.1:3000/api/scheduler/tick?force=0"  # 按到期判断跑
+curl -s http://127.0.0.1:6178/api/scheduler                    # 查看调度器与各站状态
+curl -s -X POST "http://127.0.0.1:6178/api/scheduler/tick"     # 立即跑一轮（强制）
+curl -s -X POST "http://127.0.0.1:6178/api/scheduler/tick?force=0"  # 按到期判断跑
 ```
 
 关闭：`.env` 设 `POLL_ENABLED=false`。调整某站频率：更新 `sites.poll_interval_sec`。
@@ -40,11 +40,11 @@ curl -s -X POST "http://127.0.0.1:3000/api/scheduler/tick?force=0"  # 按到期�
 策略按 `site_id` 覆盖：`site_id=0` 为全局默认，其余为站点覆盖；查不到时回退内置默认（ratio 1.0 / 72h）。
 
 ```bash
-curl -s http://127.0.0.1:3000/api/seed/status          # 各站分享率 + 告警
-curl -s http://127.0.0.1:3000/api/seed/candidates      # 清理候选（无副作用）
-curl -s -X POST http://127.0.0.1:3000/api/seed/apply \
+curl -s http://127.0.0.1:6178/api/seed/status          # 各站分享率 + 告警
+curl -s http://127.0.0.1:6178/api/seed/candidates      # 清理候选（无副作用）
+curl -s -X POST http://127.0.0.1:6178/api/seed/apply \
   -H 'Content-Type: application/json' -d '{"hashes":["<infohash>"],"deleteFiles":false}'
-curl -s -X POST http://127.0.0.1:3000/api/policies \
+curl -s -X POST http://127.0.0.1:6178/api/policies \
   -H 'Content-Type: application/json' -d '{"siteId":0,"targetRatio":1.0,"minSeedingHours":72,"warnRatio":1.0}'
 ```
 
@@ -62,7 +62,7 @@ curl -s -X POST http://127.0.0.1:3000/api/policies \
 | `feral` | 取签名直链后**立即本地 fetch** 出 `.torrent` 字节 → 计算 infohash → 用 SFTP 投递到 Feral 的 Transmission watch 目录（`.part` 写完再 `rename`）→ Transmission 自动加载 |
 
 ```bash
-curl -s -X POST http://127.0.0.1:3000/api/discover/download \
+curl -s -X POST http://127.0.0.1:6178/api/discover/download \
   -H 'Content-Type: application/json' \
   -d '{"target":"feral","torrentId":"123456","title":"示例电影 2024 2160p",
        "sizeBytes":1234567890,"freeType":"free","imdbId":"tt1234567","movieTitle":"示例电影"}'
@@ -126,13 +126,17 @@ FERAL_WATCH_DIR=private/transmission/watch
 npm install
 cp .env.example .env   # 填入 MySQL 与 qBittorrent 配置
 npm run db:migrate     # 幂等建表
-npm run dev            # 启动服务（默认 http://127.0.0.1:3000）
+npm run dev            # 启动后端服务（默认 http://127.0.0.1:6178）
+npm run dev:web        # 另开终端：启动前端 Vite dev server（http://127.0.0.1:5178，/api 代理到 6178）
 ```
+
+> 端口：**后端 Fastify 6178**（`.env` 的 `PORT`），**前端 Vite 5178**（[vite.config.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/vite.config.js)）。
+> 前端页面 `/discover` 由 Vite 托管并把 `/api` 反向代理到后端；后端自身也仍提供 `/discover`（qB WebUI 入口注入指向后端地址）。
 
 健康检查：
 
 ```bash
-curl -s http://127.0.0.1:3000/health
+curl -s http://127.0.0.1:6178/health
 ```
 
 ## 前置配置
@@ -212,7 +216,7 @@ npm run qb:webui-entry -- --disable   # 还原为 qB 内置 WebUI
 手动添加示例：
 
 ```bash
-curl -s -X POST http://127.0.0.1:3000/api/torrents \
+curl -s -X POST http://127.0.0.1:6178/api/torrents \
   -H 'Content-Type: application/json' \
   -d '{"urls":"magnet:?xt=urn:btih:...","category":"pt","tags":"test"}'
 ```
@@ -220,7 +224,7 @@ curl -s -X POST http://127.0.0.1:3000/api/torrents \
 规则示例（4K 且体积 ≤ 60GiB，下发到 qB 的 `pt-4k` 分类）：
 
 ```bash
-curl -s -X POST http://127.0.0.1:3000/api/rules \
+curl -s -X POST http://127.0.0.1:6178/api/rules \
   -H 'Content-Type: application/json' \
   -d '{"name":"M-Team 4K 适中体积","priority":10,
        "match":{"op":"and","conditions":[
@@ -232,7 +236,7 @@ curl -s -X POST http://127.0.0.1:3000/api/rules \
 `dryRun` 只记录命中、不下发，便于在未装 qBittorrent 时验证规则：
 
 ```bash
-curl -s -X POST http://127.0.0.1:3000/api/engine/run \
+curl -s -X POST http://127.0.0.1:6178/api/engine/run \
   -H 'Content-Type: application/json' -d '{"dryRun":true}'
 ```
 

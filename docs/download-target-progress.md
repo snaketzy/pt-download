@@ -45,3 +45,11 @@
   - 验证：`/discover` 页面 `data.duplicate` / `已存在` 计数均为 0；`src/` 内已无 `getDownloadByTorrentId` 引用。
   - 语义风险（需知悉）：对**同一目标**强制重推时，`feral.deliverFromUrl()` 用同名 `${torrentId}.torrent` 覆盖写入 watch 目录，而 Transmission 按 infohash 去重 → 可能不产生新任务（仅 `upsertDownload` 更新行）。UI 不再显示「已存在」，但同目标重推的实际效果可能是 no-op，换目标（本地↔Feral）则正常投递。另 `upsertDownload` 以 hash 唯一 + `ON DUPLICATE KEY UPDATE`，Feral 与 qB 若同 infohash 会命中同一行、`downloader` 被覆盖为最后一次的目标。
   - 运行时坑：`node --watch` 改动源码触发重启时，`Waiting for graceful termination...` 会等在途请求结束；`/api/discover/search` 因 M-Team 限流单次可达 280–315 秒 → 期间 3000 端口完全不监听（curl 返回 `000`）。非崩溃，等请求结束即自动恢复。
+
+## 环境 / 运维 / 端口（已迁出）
+- 端口拆分（后端 6178 / 前端 5178）、启动流程、本机 Clash 代理与远程依赖连通性约定、mdo 502 故障记录：
+  见 [docs/environment-and-ops.md](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/docs/environment-and-ops.md)。
+
+| 项 | 文件 | 状态 |
+|---|---|---|
+| 环境/运维规范（端口·启动·代理直连约定·mdo 502） | docs/environment-and-ops.md | 已完成 |

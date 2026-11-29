@@ -12,6 +12,40 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 评分来源 → 索引表评分列白名单（严禁拼接用户输入，只允许这三列）。
 const RATING_COLS = { imdb: 'rating_imdb', tmdb: 'rating_tmdb', metascore: 'rating_metascore' };
 
+// 父级类目：当前 mdo 索引表（movie_discover_index）与奖项对照表（movie_info_reference）
+// 都只有影片维度数据，故「电影」以外的类目做容错降级（见 categoryFilter）。
+export const CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育'];
+const DEFAULT_CATEGORY = '电影';
+
+// 是否已给 movie_discover_index 加 category 列（探测结果缓存，避免每次查询都读元数据）。
+let indexHasCategoryCol = null;
+function hasIndexCategoryCol() {
+  if (indexHasCategoryCol == null) {
+    indexHasCategoryCol = mdoPool
+      .query(
+        'SELECT COUNT(*) AS c FROM INFORMATION_SCHEMA.COLUMNS ' +
+          'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+        ['movie_discover_index', 'category'],
+      )
+      .then(([rows]) => Number(rows[0]?.c) > 0)
+      .catch(() => false);
+  }
+  return indexHasCategoryCol;
+}
+
+function normalizeCategory(category) {
+  return String(category ?? '').trim() || DEFAULT_CATEGORY;
+}
+
+// 为索引表查询生成类目过滤片段：已加 category 列则按列过滤；
+// 否则仅「电影」有数据（不加过滤），其余类目 empty=true，调用方直接返回空片单。
+async function categoryFilter(col, category) {
+  const cat = normalizeCategory(category);
+  const hasCol = await hasIndexCategoryCol();
+  if (!hasCol) return { sql: '', params: [], empty: cat !== DEFAULT_CATEGORY };
+  return { sql: ` AND ${col} = ?`, params: [cat], empty: false };
+}
+
 // 统一片单项形态：{ imdb, chineseTitle, englishTitle, releaseYear, rawFilename }
 function toTitleItem(r) {
   return {
@@ -85,8 +119,10 @@ async function mapLimit(items, concurrency, worker) {
 
 // 读取片单：movie_info_reference 中某奖项/结果下的全部影片（按年份）。
 // 同一 IMDb 可能有多行（如新补的「【奥斯卡最佳影片】」行 + 既有行），按 IMDb 去重。
-export async function listAwardTitles({ award = '奥斯卡', status = '获奖' } = {}) {
+export async function listAwardTitles({ award = '奥斯卡', status = '获奖', category } = {}) {
   if (!mdoEnabled()) throw new Error('MDO_DB_HOST / MDO_DB_USER / MDO_DB_NAME 未配置');
+  // 奖项对照表只有影片维度数据；非「电影」类目降级为空。
+  if (normalizeCategory(category) !== DEFAULT_CATEGORY) return [];
 
   const [rows] = await mdoPool.query(
     'SELECT raw_filename, imdb_id, chinese_title, release_year FROM movie_info_reference ' +
@@ -197,7 +233,7 @@ export async function listTitlesBySource(source = {}) {
   const type = source.type ?? 'award';
   switch (type) {
     case 'award':
-      return listAwardTitles({ award: source.award, status: source.status });
+      return listAwardTitles({ award: source.award, status: source.status, category: source.category });
     case 'director':
       return listPersonTitles('Directing', source);
     case 'actor':
@@ -216,6 +252,9 @@ async function listPersonTitles(department, source) {
   const person = String(source.person ?? '').trim();
   if (!person) throw new Error(department === 'Directing' ? '请输入导演姓名' : '请输入演员姓名');
 
+  const cf = await categoryFilter('i.category', source.category);
+  if (cf.empty) return [];
+
   const like = `%${person}%`;
   const params = [department, like, like];
   let sql =
@@ -227,6 +266,11 @@ async function listPersonTitles(department, source) {
   if (department === 'Acting' && character) {
     sql += 'AND c.character LIKE ? ';
     params.push(`%${character}%`);
+  }
+
+  if (cf.sql) {
+    sql += cf.sql + ' ';
+    params.push(...cf.params);
   }
 
   sql +=
@@ -245,12 +289,20 @@ async function listYearTitles(source) {
   if (!Number.isFinite(to)) to = from;
   if (from > to) [from, to] = [to, from];
 
-  const [rows] = await mdoPool.query(
+  const cf = await categoryFilter('category', source.category);
+  if (cf.empty) return [];
+
+  let sql =
     'SELECT imdb_id, chinese_title, english_title, release_year FROM movie_discover_index ' +
-      "WHERE release_year BETWEEN ? AND ? AND imdb_id IS NOT NULL AND imdb_id <> '' " +
-      'ORDER BY release_year ASC',
-    [from, to],
-  );
+    "WHERE release_year BETWEEN ? AND ? AND imdb_id IS NOT NULL AND imdb_id <> ''";
+  const params = [from, to];
+  if (cf.sql) {
+    sql += cf.sql;
+    params.push(...cf.params);
+  }
+  sql += ' ORDER BY release_year ASC';
+
+  const [rows] = await mdoPool.query(sql, params);
   return rows.map(toTitleItem);
 }
 
@@ -265,12 +317,20 @@ async function listRatingTitles(source) {
   if (!Number.isFinite(max)) max = 100;
   if (min > max) [min, max] = [max, min];
 
-  const [rows] = await mdoPool.query(
+  const cf = await categoryFilter('category', source.category);
+  if (cf.empty) return [];
+
+  let sql =
     'SELECT imdb_id, chinese_title, english_title, release_year FROM movie_discover_index ' +
-      `WHERE ${col} BETWEEN ? AND ? AND imdb_id IS NOT NULL AND imdb_id <> '' ` +
-      'ORDER BY release_year ASC',
-    [min, max],
-  );
+    `WHERE ${col} BETWEEN ? AND ? AND imdb_id IS NOT NULL AND imdb_id <> ''`;
+  const params = [min, max];
+  if (cf.sql) {
+    sql += cf.sql;
+    params.push(...cf.params);
+  }
+  sql += ' ORDER BY release_year ASC';
+
+  const [rows] = await mdoPool.query(sql, params);
   return rows.map(toTitleItem);
 }
 
@@ -372,6 +432,7 @@ export async function searchBySource({
     ok: true,
     provider: 'mteam',
     sourceType,
+    category: normalizeCategory(source.category),
     award: sourceType === 'award' ? source.award ?? '奥斯卡' : null,
     status: sourceType === 'award' ? source.status ?? '获奖' : null,
     total: all.length,

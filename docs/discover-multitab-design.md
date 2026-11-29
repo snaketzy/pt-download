@@ -5,6 +5,7 @@
 > 关联页面：`GET /discover`
 > 修订：v2 —— 数据源由「扩充 `movies`」改为「独立索引表」（`movies` 是已入库影片库，禁止写入未入库影片）
 > 修订：v3 —— 逐节标注实现状态（见 §0 总览）
+> 修订：v4 —— 新增「父级类目」层（电影 / 电视 / 纪录片 / 动漫 / 体育），现有 5 Tab 归属「电影」，请求携带 `category`（见 §1.4、§5.1、§6.3）
 
 ---
 
@@ -18,6 +19,8 @@
 | §6.1 | `listTitlesBySource` / `searchBySource` / `listPeople` 读索引表 | pt-download | ✅ 已实现（[services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L164-L275)） |
 | §6.2 | `facets` 扩展 + `people` 新增 + `search` 增加 `source` | pt-download | ✅ 已实现（[routes/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L19-L83)） |
 | §6.3 | `search` 契约（`source` 入参 + 结果 `sourceType`） | pt-download | ✅ 已实现（[services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L325-L386)） |
+| §1.4 / §5.1 | 父级类目层（`source.category` 贯穿前后端 + 未加列时容错降级） | pt-download | ✅ 已实现（[discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L15-L47)、[discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L226-L234)） |
+| §4.2 / §4.6 | `movie_discover_index` 增 `category` 列并填充类目数据 | mdo | ⏳ 需在 mdo 仓库核对（未加列时非「电影」类目返回空片单） |
 | §3 | 数据缺口（依赖 mdo 索引表的数据规模） | mdo | ⏳ 依赖 §4 数据填充 |
 
 ---
@@ -45,6 +48,24 @@
 [Tab 过滤条件] → 取出一批影片(含 imdb_id) → M-Team 按 IMDb 反查 → 聚合候选卡片 → 人工点选下发 qB
 ```
 差异只在「第一步怎么取片单」。因此改造重点是**把取片单抽象成可插拔的 source**，其余（限流门、聚合、卡片、下发）完全复用。
+
+### 1.4 父级类目（v4 新增）
+在 5 个 Tab 之上再加一层**父级类目**，用于区分影片的内容品类：
+
+```
+[父级类目：电影 | 电视 | 纪录片 | 动漫 | 体育]   ← 新增
+        └── 子 Tab：按奖项 / 导演 / 演员 / 年份 / 评分   ← 现有，全部归属「电影」
+```
+
+- 类目枚举由后端 `CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育']` 定义，「电影」为默认类目。
+- 现有 5 个 Tab 的取片逻辑（奖项对照表 + 索引表）目前**仅覆盖「电影」**，故子 Tab 归属「电影」。
+- 切换类目只改变请求参数 `source.category`，**不改变子 Tab 结构**；其余下游流水线完全复用。
+- 前端切换类目时作废并清空各子 Tab 的在途搜索与缓存（代际守卫 `gen`），避免旧类目结果串入。
+
+> **容错降级**：`movie_discover_index` 目前（v4 时点）尚无 `category` 列。后端在启动后首次需要时探测该列是否存在并缓存：
+> - 未加列 → 仅「电影」返回真实片单，其余类目返回空片单（前端给出「类目索引数据尚未接入」提示）；
+> - 已加列 → 所有类目按 `category` 列正常过滤。
+> 该设计使前端与接口可先行上线，不阻塞 mdo 补列补数据。
 
 ---
 
@@ -121,12 +142,14 @@ CREATE TABLE IF NOT EXISTS movie_discover_index (
   award_list VARCHAR(64) DEFAULT NULL,
   award_status VARCHAR(16) DEFAULT NULL,
   source VARCHAR(32) NOT NULL DEFAULT 'award',
+  category VARCHAR(16) NOT NULL DEFAULT '电影',   -- v4 新增：父级类目（电影/电视/纪录片/动漫/体育）
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uk_discover_imdb (imdb_id),
   KEY idx_discover_year (release_year),
-  KEY idx_discover_rating (rating_imdb)
+  KEY idx_discover_rating (rating_imdb),
+  KEY idx_discover_category (category)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 演职员索引（供按导演/演员检索）
@@ -175,6 +198,17 @@ mdo 新增 `apps/api/src/scripts/discover-index-enrich.ts`（挂 `db:enrich:disc
 
 > 本任务在 mdo worktree 执行，完成后 pt-download 侧才进入第 5~7 节实现。
 
+### 4.6 新增 `category` 列并填充类目（v4 待办）
+为支持父级类目（§1.4），`movie_discover_index` 需补一列并区分数据：
+```sql
+ALTER TABLE movie_discover_index
+  ADD COLUMN category VARCHAR(16) NOT NULL DEFAULT '电影' AFTER source,
+  ADD KEY idx_discover_category (category);
+```
+- 现有影片默认为「电影」（`DEFAULT '电影'` 保证存量行无需回填即可用）。
+- 采集脚本 `discover-index-enrich.ts` 需按数据来源写入正确类目（如 TMDB `media_type` / 类型码映射到 电影 / 电视 / 纪录片 / 动漫 / 体育）。
+- **未加列前**：pt-download 探测不到 `category` 列，仅「电影」返回真实片单，其余类目返回空片单（见 §1.4 容错降级），不阻塞上线。
+
 ---
 
 ## 5. 功能设计（多 Tab）
@@ -189,6 +223,9 @@ mdo 新增 `apps/api/src/scripts/discover-index-enrich.ts`（挂 `db:enrich:disc
 | 按评分 | 来源下拉（IMDb/TMDB/Metascore）+ 最低/最高分 | `rating_x BETWEEN min AND max`，默认 IMDb ≥ 7.0 |
 
 > 实现状态：5 个 Tab 与上述控件均 ✅ 已实现（[discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L148-L178)、[buildSource](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L427-L451)）。
+
+> **父级类目（v4 新增）**：以上 5 个 Tab 为子层级，均归属父级类目「电影」。页首新增父级类目条（`电影 / 电视 / 纪录片 / 动漫 / 体育`），切换时仅改变请求 `source.category`，并作废、清空各子 Tab 的缓存与在途搜索。
+> 实现落地：[类目条 HTML](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L144)、[renderCats / setCategory / resetPanel](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L226-L234)。
 
 ### 5.2 共用区域（跨 Tab 一致）
 - 搜索按钮、进度条与限流间隔展示。
@@ -263,19 +300,20 @@ FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
 | POST | `/api/discover/download` | ✅ 保持原契约不变（[routes/discover.js L64](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L64)） |
 
 ### 6.3 `/api/discover/search` 契约（✅ 已实现）
-请求：
+请求（`source.category` 为父级类目，缺省按「电影」处理）：
 ```jsonc
 {
-  "source": { "type": "award",    "award": "奥斯卡", "status": "获奖" },
-  // 或 { "type": "director", "person": "Christopher Nolan" }
-  // 或 { "type": "actor",    "person": "Tom Hanks", "character": "" }
-  // 或 { "type": "year",     "yearFrom": 2015, "yearTo": 2024 }
-  // 或 { "type": "rating",   "ratingSource": "imdb", "ratingMin": 7, "ratingMax": 10 }
+  "source": { "type": "award",  "category": "电影", "award": "奥斯卡", "status": "获奖" },
+  // 或 { "type": "director", "category": "电影", "person": "Christopher Nolan" }
+  // 或 { "type": "actor",    "category": "电影", "person": "Tom Hanks", "character": "" }
+  // 或 { "type": "year",     "category": "电影", "yearFrom": 2015, "yearTo": 2024 }
+  // 或 { "type": "rating",   "category": "电影", "ratingSource": "imdb", "ratingMin": 7, "ratingMax": 10 }
   "limit": 8, "offset": 0, "perTitle": 8, "maxPages": 1,
   "minSeeders": 0, "concurrency": 1, "minIntervalMs": 1200
 }
 ```
-响应：保持现有结构，`results[]` 增加 `sourceType`。
+响应：保持现有结构，`results[]` 增加 `sourceType`；顶层新增 `category`（回显规范化后的类目，缺省为「电影」）。
+> `category` 经 `normalizeCategory()` 规范化；`movie_discover_index` 未加 `category` 列时，非「电影」类目返回空片单（`total: 0`），见 §1.4。
 
 ---
 
@@ -293,6 +331,8 @@ pt-download 侧（以下 5 项）✅ 已实现；跨仓库项待 mdo 数据到�
 - [x] 导演/演员/年份/评分四个 Tab 能正确过滤，并真实打通 M-Team 反查与下发。
 - [x] `/api/discover/people` 自动补全可用。
 - [x] 整页不滚动，切 Tab / 重搜后回到顶部。
+- [x] 父级类目条（电影 / 电视 / 纪录片 / 动漫 / 体育）可切换，切换后作废并清空各子 Tab 结果。
+- [ ] **mdo `movie_discover_index` 已加 `category` 列并填充类目** —— 依赖 mdo 侧执行，待核对（未加列时非「电影」类目返回空片单）。
 - [ ] **mdo `movies` 未被写入**（仍 109 行）—— 依赖 mdo 侧执行，待核对。
 
 ---
@@ -306,6 +346,8 @@ pt-download 侧（以下 5 项）✅ 已实现；跨仓库项待 mdo 数据到�
 | P1′ | pt-download | `listTitlesBySource`/`searchBySource`/`listPeople` 改读索引表 | 后端就绪 | ✅ 已实现 |
 | P1′ | pt-download | `routes/discover.js` 扩展 search + people + facets | 接口就绪 | ✅ 已实现 |
 | P2′ | pt-download | `public/discover.html` 多 Tab（接口字段对齐即可） | 前端就绪 | ✅ 已实现 |
+| P2″ | pt-download | 父级类目层（前后端 `source.category` + 未加列时容错降级） | 类目就绪 | ✅ 已实现 |
+| P0″ | mdo | `movie_discover_index` 加 `category` 列 + 采集脚本填充类目（§4.6） | 类目数据 | ⏳ 待 mdo 核对 |
 | P3′ | 联调 | 5 Tab 端到端 + 回归 | 通过验收 | ⏳ 待 mdo 数据就绪后联调 |
 
 ---
@@ -317,6 +359,7 @@ pt-download 侧（以下 5 项）✅ 已实现；跨仓库项待 mdo 数据到�
 | IMDb Code 笔误 | 对照表部分 imdb 在 TMDB 无映射 | 中文名+年份回退，取真实 imdb |
 | 评分口径 | `rating_metascore` 为 0–100，与 IMDb 10 分制不同 | UI 提示量纲 |
 | 索引表与 movies 同步 | 索引表影片后续真实入库后如何迁移 | 本轮不做；后续可加「入库后清理索引行」策略 |
+| 类目数据缺失 | mdo 索引表暂无 `category` 列，非「电影」类目片单为空 | 前后端已容错降级并提示；待 mdo 补列填充（§4.6） |
 
 ---
 
@@ -324,3 +367,4 @@ pt-download 侧（以下 5 项）✅ 已实现；跨仓库项待 mdo 数据到�
 - mdo 只读连接：`MDO_DB_HOST / MDO_DB_USER / MDO_DB_PASSWORD / MDO_DB_NAME`。
 - 演职员枚举：`department ∈ {Directing, Writing, Acting}`；`job ∈ {Director, Writer, Actor}`。
 - 索引表评分字段：`rating_imdb` / `rating_tmdb` / `rating_metascore`。
+- 父级类目枚举：`category ∈ {电影, 电视, 纪录片, 动漫, 体育}`（默认「电影」，见 §1.4）。

@@ -7,7 +7,7 @@ function toInt(value, fallback) {
 
 export const config = {
   server: {
-    port: toInt(process.env.PORT, 3000),
+    port: toInt(process.env.PORT, 6178),
     logLevel: process.env.LOG_LEVEL || 'info',
   },
   db: {
