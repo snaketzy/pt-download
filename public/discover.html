@@ -315,7 +315,6 @@ async function loadFacets() {
 // —— 复用：候选卡片 ——
 function badges(c) {
   const out = [];
-  if (c.downloaded) out.push('<span class="badge done">已下载</span>');
   const r = c.parsed && c.parsed.resolution;
   if (r) out.push('<span class="badge ' + (r === '2160p' ? 'p2160' : 'res') + '">' + esc(r) + '</span>');
   if (c.parsed && c.parsed.source) out.push('<span class="badge">' + esc(c.parsed.source) + '</span>');
@@ -353,8 +352,10 @@ function candidateHTML(c, f) {
     '<button class="dl-item" data-target="local"' + localOff + '>本地 · qBittorrent' + (LOCAL_DL_ENABLED ? '' : '（不可用）') + '</button>' +
     '<button class="dl-item" data-target="feral">Feral · Transmission</button>' +
     '</div></div></div>';
+  // 已下载标记紧跟在种子（影片）名称之后，便于一眼看出该种子是否已下载过。
+  const doneTag = c.downloaded ? ' <span class="badge done">已下载</span>' : '';
   return '<div class="cand">' + poster +
-    '<div><div class="t">' + esc(c.title) + '</div><div class="b">' + badges(c) + '</div></div>' +
+    '<div><div class="t">' + esc(c.title) + doneTag + '</div><div class="b">' + badges(c) + '</div></div>' +
     '<div class="r"><div class="size">' + fmtGiB(c.sizeGiB) + '</div>' +
     '<div class="' + seedsCls + '">' + c.seeders + ' seed</div>' +
     '<div class="date">' + esc((c.publishAt || '').slice(0, 10)) + '</div></div>' +
@@ -371,6 +372,8 @@ function filmHTML(f) {
   const cnt = f.error
     ? '<span style="color:var(--err)">错误</span>'
     : via + '<b>' + f.candidateCount + '</b> 个候选';
+  // 影片级标记：该影片只要有任一种子已下载，就在影片名后显示「已下载」。
+  const doneFilm = cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
   const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '');
   const body = f.error
     ? '<div class="errmsg">⚠︎ ' + esc(f.error) + '</div>'
@@ -378,7 +381,7 @@ function filmHTML(f) {
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
     ' data-seeds="' + (cands[0] ? cands[0].seeders : 0) + '" data-found="' + (f.candidateCount ? '1' : '0') + '">' +
     '<div class="head"><span class="caret">▶</span>' +
-    '<div><div class="fname">' + esc(primary) + '</div>' +
+    '<div><div class="fname">' + esc(primary) + doneFilm + '</div>' +
     (secondary ? '<div class="fsub">' + esc(secondary) + '</div>' : '') +
     '<div class="fmeta">' + esc(meta) + '</div></div>' +
     '<div class="cnt">' + cnt + '</div></div>' +
