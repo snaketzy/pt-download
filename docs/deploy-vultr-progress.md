@@ -98,6 +98,14 @@
   - 服务器 `127.0.0.1:6178/api/discover/search` 同参 → `ok:true`、返回体含 `interval`（新代码已生效）；`downloaded:true` 命中共享判重表（`torrentId 1033660`）。
   - 注：验证时 Vultr 出口 IP 仍处早前实验压出的限流冷却态，故首个标题报一次 `code 4`、单请求 ~68s（退避重试所致，非本次改动引入）；正常态下 1800ms 门可将速率压到 IP 上限之下。**未提交 git**。
 
+## 追加：新增「按名称」Tab（2026-12-01）
+- 需求：在「按评分」之后新增第 6 个 Tab「按名称」，按中英文片名模糊匹配。
+- 落地：
+  1. [public/discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html)：`TABS` 末尾追加 `{ key:'name', label:'按名称' }`；`filterHTML` 增 `name` 输入框（`.f-name`）；`buildSource` 增 `name` 分支返回 `{type:'name',category,name}`；`runSearch` 增「片名关键词」非空校验。
+  2. [src/services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js)：`listTitlesBySource` switch 增 `case 'name'`；新增 `listNameTitles(source)`，`(chinese_title LIKE ? OR english_title LIKE ?)`（`%kw%`）+ `categoryFilter`，`ORDER BY release_year ASC`。
+- 部署：`tar | ssh` 覆盖两文件 → `pm2 restart pt-download --update-env`（pid 1756208，online）。
+- 验证：两端 `POST /api/discover/search {"source":{"type":"name","category":"电影","name":"Forrest"}}` → `sourceType:"name"`、`found:1`（英文命中）；本机 `name:"阿甘"` → `tt0109830 阿甘正传`（中文命中）。两端结果一致。**未提交 git**。
+
 ## 待办 / 已知限制
 - **qB 未接入**：规则引擎自动下发会记 `failed`；需要时在服务器装 `qbittorrent-nox` 并改 `QB_BASE_URL`（注意系统盘仅剩 ~33G），同时把 `LOCAL_DOWNLOAD_ENABLED` 改回 `true` 以恢复「本地下载」按钮。
 - **Cloudflare 100s 超时**：`/api/discover/search` 单次可达数分钟，走公网域名会 524（内网直连不受影响）。详见 environment-and-ops.md §5。

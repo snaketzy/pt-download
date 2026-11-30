@@ -280,6 +280,8 @@ export async function listTitlesBySource(source = {}) {
       return listYearTitles(source);
     case 'rating':
       return listRatingTitles(source);
+    case 'name':
+      return listNameTitles(source);
     default:
       throw new Error(`未知的 source.type: ${type}`);
   }
@@ -372,6 +374,29 @@ async function listRatingTitles(source) {
   return rows.map(toTitleItem);
 }
 
+// 名称：中文名或英文名模糊匹配（%kw%），中英文任一命中即可。取自索引表。
+async function listNameTitles(source) {
+  const name = String(source.name ?? '').trim();
+  if (!name) throw new Error('请输入片名关键词');
+
+  const cf = await categoryFilter('category', source.category);
+  if (cf.empty) return [];
+
+  const like = `%${name}%`;
+  let sql =
+    'SELECT imdb_id, chinese_title, english_title, release_year FROM movie_discover_index ' +
+    'WHERE (chinese_title LIKE ? OR english_title LIKE ?) AND imdb_id IS NOT NULL AND imdb_id <> \'\'';
+  const params = [like, like];
+  if (cf.sql) {
+    sql += cf.sql;
+    params.push(...cf.params);
+  }
+  sql += ' ORDER BY release_year ASC';
+
+  const [rows] = await mdoPool.query(sql, params);
+  return rows.map(toTitleItem);
+}
+
 // 从片单条目推导「片名关键词」，用于 IMDb 反查无命中时的兜底搜索。
 // 优先英文名（M-Team 种子名多为英文），其次中文名。raw_filename 形如：
 //   【奥斯卡最佳影片】The Godfather (1972) / 【待收录】Inception (2010)
@@ -428,7 +453,7 @@ export async function searchBySource({
   source = { type: 'award' },
   limit = null,
   offset = 0,
-  perTitle = 8,
+  perTitle = 50,
   maxPages = 1,
   minSeeders = 0,
   concurrency = 1,

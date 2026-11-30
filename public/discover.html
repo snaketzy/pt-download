@@ -194,6 +194,7 @@ const TABS = [
   { key: 'actor', label: '按演员' },
   { key: 'year', label: '按年份' },
   { key: 'rating', label: '按评分' },
+  { key: 'name', label: '按名称' },
 ];
 
 const filterHTML = {
@@ -217,13 +218,16 @@ const filterHTML = {
     '<option value="imdb">IMDb</option><option value="tmdb">TMDB</option><option value="metascore">Metascore</option></select></div>' +
     '<div class="field"><label>最低分</label><input class="f-ratingMin" type="number" step="0.1" value="7"></div>' +
     '<div class="field"><label>最高分</label><input class="f-ratingMax" type="number" step="0.1" value="10"></div>',
+  name:
+    '<div class="field"><label>片名</label>' +
+    '<input class="f-name" placeholder="中英文片名模糊匹配，如 阿甘 / Forrest" autocomplete="off" spellcheck="false"></div>',
 };
 
 function panelHTML(tab) {
   return (
     '<section class="tabpanel" data-key="' + tab.key + '">' +
     '<div class="toolbar">' + filterHTML[tab.key] +
-    '<div class="field"><label>每片条数</label><input class="f-perTitle" type="number" value="8" min="1" max="100"></div>' +
+    '<div class="field"><label>每片条数</label><input class="f-perTitle" type="number" value="50" min="1" max="100"></div>' +
     '<div class="field"><label>最多页数</label><input class="f-maxPages" type="number" value="3" min="1" max="20"></div>' +
     '<div class="field"><label>最小做种</label><input class="f-minSeeders" type="number" value="1" min="0"></div>' +
     '<button class="run">开始搜索</button>' +
@@ -516,6 +520,9 @@ function buildSource(panel, key) {
       yearTo: +panel.querySelector('.f-yearTo').value,
     };
   }
+  if (key === 'name') {
+    return { type: 'name', category, name: panel.querySelector('.f-name').value.trim() };
+  }
   return {
     type: 'rating',
     category,
@@ -536,6 +543,10 @@ async function runSearch(key) {
     toast('请先输入' + (key === 'director' ? '导演' : '演员') + '姓名');
     return;
   }
+  if (key === 'name' && !source.name) {
+    toast('请先输入片名关键词');
+    return;
+  }
 
   st.running = true;
   const gen = st.gen;   // 本轮搜索代号：切换类目会自增 gen，使本轮结果作废
@@ -550,7 +561,7 @@ async function runSearch(key) {
   panel.querySelector('.progress').classList.add('on');
   panel.querySelector('.barFill').style.width = '0';
 
-  const perTitle = +panel.querySelector('.f-perTitle').value || 8;
+  const perTitle = +panel.querySelector('.f-perTitle').value || 50;
   const maxPages = +panel.querySelector('.f-maxPages').value || 1;
   const minSeeders = +panel.querySelector('.f-minSeeders').value || 0;
 
