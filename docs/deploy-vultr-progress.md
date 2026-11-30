@@ -67,7 +67,23 @@
 - 说明：Vultr 库自此为「快照 + 只读查看」，`rss_items` 不再增长；发现搜索仍实时读 mdo + M-Team。
 - 注：`POST /api/scheduler/tick` 不受该开关限制，需要时可在服务器手动踢一轮。
 
+## 追加：跨部署共享「已下载」判重表（2026-12-01）
+- 问题：本机 `/discover` 能标注「已下载」，`pt.laybackzzz.com/discover` 不能。根因：两端各查**自己那台**的 `downloads` 表；本机是实时活库（唯一带 qB、唯一轮询），Vultr 是 11-30 一次性快照且已停调度器，两边数据完全不相交。
+- 用户裁决：**共享一份判重表**，放在 **Vultr 的 `pt_download` 库**，两端读同一张 `downloaded_torrents`。
+- 落地：
+  1. 服务器 `pt_download.downloaded_torrents`（`torrent_id VARCHAR(64) PRIMARY KEY` + `imdb_id/movie_title/downloader/site_id` + 时间戳），独立表，未纳入 `migrate`。
+  2. 服务器建账号 **`pt_shared@%`**（密码 `Sh4redPtdl2026`，仅对 `pt_download.downloaded_torrents` 授予 `SELECT/INSERT/UPDATE/DELETE`），供 Mac 远程读写。
+  3. 代码：`src/config.js` 新增 `shared`（读 `SHARED_DB_*`）；新增 `src/db/shared.js`（`sharedPool`/`sharedEnabled`）；`src/repositories/downloads.js` 的 `upsertDownload` 追加写共享表、`listDownloadedTorrentIds` 改为「本地表 ∪ 共享表」并集；`src/server.js` 关闭时收尾 `sharedPool`；`.env.example` 补 `SHARED_DB_*`。
+  4. `.env`：本机 `SHARED_DB_HOST=45.32.56.92`（远程写）；服务器 `SHARED_DB_HOST=127.0.0.1`（本地写）。同账号 `pt_shared`。
+- 数据清理：Vultr 快照里 585 行 `torrent_id` 多为损坏的 tracker URL，仅保留数字 id。共享表最终 **68 条**（`feral 32` + `qb 36`，两边并集）。
+- 部署：`tar | ssh` 覆盖 4 个源码文件 → 服务器 `.env` 追加 `SHARED_DB_*` → `pm2 restart pt-download --update-env`。
+- 验证（两端搜索接口返回**完全一致**）：
+  - 服务器本地 `POST /api/discover/search {limit:3,perTitle:3}` → 命中 `downloaded:true` 的 `torrentId` = `711328 / 1033660 / 1294038`。
+  - 本机 `POST 127.0.0.1:6178/api/discover/search` 同参 → 同样三条 `true`（证明本机也在读共享表）。
+  - 服务器 `downloaded_torrents` = 68 行（feral 32 / qb 36）。
+- 说明：本机每有下载落库即写共享表；Vultr 的 `/discover` 读共享表后即可标注两端任一端的下载。**未提交 git**。
+
 ## 待办 / 已知限制
 - **qB 未接入**：规则引擎自动下发会记 `failed`；需要时在服务器装 `qbittorrent-nox` 并改 `QB_BASE_URL`（注意系统盘仅剩 ~33G），同时把 `LOCAL_DOWNLOAD_ENABLED` 改回 `true` 以恢复「本地下载」按钮。
 - **Cloudflare 100s 超时**：`/api/discover/search` 单次可达数分钟，走公网域名会 524（内网直连不受影响）。详见 environment-and-ops.md §5。
-- **本机 Mac 实例为唯一轮询方**（`127.0.0.1:6178` 健康、qB v5.2.3 连通）：Vultr 已关调度器（见上节），不再重复抓取。两边仍为**独立库**，数据各自演进。另外 `pt.laybackzzz.com` 无鉴权，公网可调下载/规则接口，建议后续加 nginx basic auth。
+- **本机 Mac 实例为唯一轮询方**（`127.0.0.1:6178` 健康、qB v5.2.3 连通）：Vultr 已关调度器（见上节），不再重复抓取。业务库（`downloads/rss_items/...`）仍各自独立；**唯「已下载」判重走共享表 `downloaded_torrents`**（见上节），两端标记已一致。另外 `pt.laybackzzz.com` 无鉴权，公网可调下载/规则接口，建议后续加 nginx basic auth。

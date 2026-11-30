@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { config } from './config.js';
 import { ping, pool } from './db/pool.js';
 import { mdoPool } from './db/mdo.js';
+import { sharedPool } from './db/shared.js';
 import * as qb from './services/qbittorrent.js';
 import sitesRoutes from './routes/sites.js';
 import rulesRoutes from './routes/rules.js';
@@ -80,6 +81,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     await app.close().catch(() => {});
     await pool.end().catch(() => {});
     await mdoPool.end().catch(() => {});
+    if (sharedPool) await sharedPool.end().catch(() => {});
     process.exit(0);
   });
 }

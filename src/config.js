@@ -44,6 +44,15 @@ export const config = {
     password: process.env.MDO_DB_PASSWORD || '',
     database: process.env.MDO_DB_NAME || '',
   },
+  // 跨部署共享的「已下载种子」表：放在 Vultr 的 pt_download 库，两端读同一张 downloaded_torrents，
+  // 使 /discover 的「已下载」标记保持一致。未配 SHARED_DB_HOST 则退回本部署本地 downloads 表。
+  shared: {
+    host: process.env.SHARED_DB_HOST || '',
+    port: toInt(process.env.SHARED_DB_PORT, 3306),
+    user: process.env.SHARED_DB_USER || '',
+    password: process.env.SHARED_DB_PASSWORD || '',
+    database: process.env.SHARED_DB_NAME || 'pt_download',
+  },
   // Feral 共享 seedbox：通过 SFTP 把 .torrent 投递到 Transmission 的 watch 目录自动加载。
   // 兼容 .env 里已有的 domain/Username/Password 写法（与 FERAL_* 二选一即可）。
   feral: {

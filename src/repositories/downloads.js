@@ -1,4 +1,5 @@
 import { pool } from '../db/pool.js';
+import { sharedEnabled, sharedPool } from '../db/shared.js';
 
 function num(value) {
   return value == null ? null : Number(value);
@@ -101,15 +102,52 @@ export async function upsertDownload(d = {}) {
       d.movieTitle ?? null,
     ],
   );
+
+  // 同步写入跨部署共享表（Vultr 的 pt_download.downloaded_torrents），
+  // 让另一端的 /discover 也能标注本端刚下载的种子。写失败不影响本地落库。
+  if (d.torrentId && sharedEnabled()) {
+    try {
+      await sharedPool.query(
+        `INSERT INTO downloaded_torrents (torrent_id, imdb_id, movie_title, downloader, site_id)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           imdb_id = COALESCE(VALUES(imdb_id), imdb_id),
+           movie_title = COALESCE(VALUES(movie_title), movie_title),
+           downloader = COALESCE(VALUES(downloader), downloader),
+           site_id = COALESCE(VALUES(site_id), site_id),
+           updated_at = NOW()`,
+        [String(d.torrentId), d.imdbId ?? null, d.movieTitle ?? null, d.downloader ?? 'qb', d.siteId ?? null],
+      );
+    } catch {
+      /* 共享表写入失败不影响本地落库 */
+    }
+  }
 }
 
-// 供搜索界面标注「已下载」：一次性取回已下载的 torrent_id 集合。
+// 供搜索界面标注「已下载」：取回已下载的 torrent_id 集合。
+// 数据来源 = 本部署本地 downloads 表 ∪ 跨部署共享表（若启用），两端读同一张共享表即保持一致。
 // 「已下载」的粒度是「种子」而非「影片」，故只按 M-Team 种子 id 精确匹配，不用 imdb_id 兜底。
 export async function listDownloadedTorrentIds() {
-  const [rows] = await pool.query(
-    'SELECT DISTINCT torrent_id FROM downloads WHERE torrent_id IS NOT NULL',
-  );
-  return new Set(rows.map((r) => String(r.torrent_id)));
+  const ids = new Set();
+  try {
+    const [rows] = await pool.query(
+      'SELECT DISTINCT torrent_id FROM downloads WHERE torrent_id IS NOT NULL',
+    );
+    for (const r of rows) ids.add(String(r.torrent_id));
+  } catch {
+    /* 本地表读取失败不致命 */
+  }
+  if (sharedEnabled()) {
+    try {
+      const [rows] = await sharedPool.query(
+        'SELECT torrent_id FROM downloaded_torrents WHERE torrent_id IS NOT NULL',
+      );
+      for (const r of rows) ids.add(String(r.torrent_id));
+    } catch {
+      /* 共享表不可用时退回本地表结果 */
+    }
+  }
+  return ids;
 }
 
 // 状态同步：用 qB 的权威字段覆盖统计列；null 的字段不覆盖已有值。
