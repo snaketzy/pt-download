@@ -83,9 +83,9 @@
 现有能力（v3 现状，✅ 均已实现）：
 - `GET /api/discover/facets`：返回 `awards`（`award_list → award_status` 两级选项，含计数）+ `years` + `ratingRange`。
 - `GET /api/discover/people`：`?role=director|actor&q=&limit=` → `[{ name, nameEn, count }]`。
-- `POST /api/discover/search`：`{ source, limit, offset, perTitle, maxPages, minSeeders, concurrency, minIntervalMs }` → 逐部 M-Team 反查并聚合（结果含 `sourceType`）。
+- `POST /api/discover/search`：`{ source, limit, offset, perTitle, maxPages, minSeeders, concurrency }` → 逐部 M-Team 反查并聚合（结果含 `sourceType`）。
 - `POST /api/discover/download`：单个候选 → M-Team `genDlToken` 签名直链 → qB → 落 `downloads`。
-- 已内置：M-Team 自适应限流门（`code 4` 触发退避，成功按 0.85 回收）、并发闸、分批分页渲染。
+- 已内置：M-Team **进程级共享**自适应限流门（限流按出口 IP 计，基础间隔 1800ms，`code 4` 触发翻倍、成功按 0.85 回收，上限 8000ms）、搜索结果 5 分钟 TTL 缓存、并发闸、分批分页渲染。
 
 ### 2.2 mdo 侧数据现状（实测）
 | 表 | 行数 | 性质 |
@@ -309,7 +309,7 @@ FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
   // 或 { "type": "year",     "category": "电影", "yearFrom": 2015, "yearTo": 2024 }
   // 或 { "type": "rating",   "category": "电影", "ratingSource": "imdb", "ratingMin": 7, "ratingMax": 10 }
   "limit": 8, "offset": 0, "perTitle": 8, "maxPages": 1,
-  "minSeeders": 0, "concurrency": 1, "minIntervalMs": 1200
+  "minSeeders": 0, "concurrency": 1
 }
 ```
 响应：保持现有结构，`results[]` 增加 `sourceType`；顶层新增 `category`（回显规范化后的类目，缺省为「电影」）。

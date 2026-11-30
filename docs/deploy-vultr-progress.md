@@ -83,6 +83,21 @@
   - 服务器 `downloaded_torrents` = 68 行（feral 32 / qb 36）。
 - 说明：本机每有下载落库即写共享表；Vultr 的 `/discover` 读共享表后即可标注两端任一端的下载。**未提交 git**。
 
+## 追加：M-Team 限流调参 + 搜索缓存（2026-12-01）
+- 问题：生产 `/discover` 搜索非常慢（本机正常）。根因（实测）：**限流按出口 IP 计，额度约 40 次/滚动 60 秒**；原基础间隔 1200ms（=50 次/分）**高于** IP 上限 → 必撞 `code 4`；撞到后门间隔翻倍至 15s + 指数退避重试 → 单请求被拖到 5–60s。
+- 备选「阿里云出口代理」（`139.196.121.33` 中转）经实测否决：Vultr 直连 M-Team 仅 0.24s（比阿里云 0.8s 更快），且限流按 IP 计，换 IP **不提升额度**，收益有限。
+- 用户裁决：**限流调参 + 缓存**，不动服务器/代理。
+- 落地（[src/services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js)、[src/routes/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js)）：
+  1. 基础间隔 **1200 → 1800ms**（≈33 次/分，压到 IP 上限之下）；上限 **15000 → 8000ms**（避免「门间隔 + 退避」双重等待被放大）。
+  2. 新增**进程级共享限流门** `getSharedGate()`：同进程发往 M-Team 的搜索共用一条节流线，避免并发请求各自计时、叠加出数倍速率。
+  3. `collectCandidates` 每页加 **5 分钟 TTL 搜索结果缓存**（key = `{imdb|keyword, page, pageSize}`，上限 500 条），减少分批加载/多标签页/重试对同一条件的重复调用。
+  4. 删除 `minIntervalMs` 参数透传（改为进程级常量）。
+- 部署：`tar | ssh` 覆盖 `src/services/discover.js`、`src/routes/discover.js` → `pm2 restart pt-download`（✅ 已部署，进程 online）。
+- 验证：
+  - 本机 `127.0.0.1:6178/api/discover/search {limit:2,perTitle:2}` → `ok:true`、`interval:1800`、2 部。
+  - 服务器 `127.0.0.1:6178/api/discover/search` 同参 → `ok:true`、返回体含 `interval`（新代码已生效）；`downloaded:true` 命中共享判重表（`torrentId 1033660`）。
+  - 注：验证时 Vultr 出口 IP 仍处早前实验压出的限流冷却态，故首个标题报一次 `code 4`、单请求 ~68s（退避重试所致，非本次改动引入）；正常态下 1800ms 门可将速率压到 IP 上限之下。**未提交 git**。
+
 ## 待办 / 已知限制
 - **qB 未接入**：规则引擎自动下发会记 `failed`；需要时在服务器装 `qbittorrent-nox` 并改 `QB_BASE_URL`（注意系统盘仅剩 ~33G），同时把 `LOCAL_DOWNLOAD_ENABLED` 改回 `true` 以恢复「本地下载」按钮。
 - **Cloudflare 100s 超时**：`/api/discover/search` 单次可达数分钟，走公网域名会 524（内网直连不受影响）。详见 environment-and-ops.md §5。

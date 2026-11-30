@@ -58,8 +58,13 @@ function toTitleItem(r) {
 }
 
 // M-Team 搜索接口风控很严（code 4「請求過於頻繁」，恢复窗口可达数十秒）。
-// 固定间隔治不了：撞限流时把全局间隔翻倍，成功时缓慢回收，自适应逼近可持续速率。
-function createGate(initialMs) {
+// 固定间隔治不了：撞限流时把间隔翻倍，成功时缓慢回收，自适应逼近可持续速率。
+// 限流按出口 IP 计（实测 ~40 次/滚动 60 秒），故基础间隔须压在该上限之下：
+// 取 1800ms ≈ 33 次/分；上限下调到 8s，避免撞限流后「门间隔 + 退避」双重等待被放大。
+const MTEAM_MIN_INTERVAL_MS = 1800;
+const MTEAM_MAX_INTERVAL_MS = 8000;
+
+function createGate(initialMs, maxMs) {
   let interval = initialMs;
   let nextAt = 0;
   return {
@@ -70,7 +75,7 @@ function createGate(initialMs) {
       if (gap > 0) await sleep(gap);
     },
     penalize() {
-      interval = Math.min(interval * 2, 15000);
+      interval = Math.min(interval * 2, maxMs);
     },
     relax() {
       interval = Math.max(initialMs, interval * 0.85);
@@ -79,6 +84,39 @@ function createGate(initialMs) {
       return Math.round(interval);
     },
   };
+}
+
+// 进程级共享限流门：M-Team 按出口 IP 计限流，同一进程发往 M-Team 的搜索必须共用一条节流线，
+// 否则并发的多个搜索请求会各自计时、叠加出数倍速率而必撞 code 4。
+let sharedGate = null;
+function getSharedGate() {
+  if (!sharedGate) sharedGate = createGate(MTEAM_MIN_INTERVAL_MS, MTEAM_MAX_INTERVAL_MS);
+  return sharedGate;
+}
+
+// 搜索结果短期缓存：同一 {imdb|keyword, page, pageSize} 在 TTL 内复用，
+// 减少前端分批加载 / 多标签页 / 重试对同一条件的重复 M-Team 调用。
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_MAX = 500;
+const searchCache = new Map();
+
+function searchCacheKey({ imdb, keyword, pageNumber, pageSize }) {
+  return `${imdb ? `imdb:${imdb}` : `kw:${keyword}`}|${pageNumber}|${pageSize}`;
+}
+
+function searchCacheGet(key) {
+  const hit = searchCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > SEARCH_CACHE_TTL_MS) {
+    searchCache.delete(key);
+    return null;
+  }
+  return hit.value;
+}
+
+function searchCacheSet(key, value) {
+  if (searchCache.size >= SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value);
+  searchCache.set(key, { at: Date.now(), value });
 }
 
 // 每次尝试都先过闸；命中限流则加倍全局间隔并退避重试。
@@ -356,9 +394,13 @@ async function collectCandidates(gate, query, { perTitle, maxPages, minSeeders }
   let rawCount = 0;
   const pages = Math.max(1, Number(maxPages) || 1);
   for (let page = 1; page <= pages; page += 1) {
-    const pageRes = await gatedRetry(gate, () =>
-      mteamSearch({ ...query, pageNumber: page, pageSize: perTitle }),
-    );
+    const req = { ...query, pageNumber: page, pageSize: perTitle };
+    const key = searchCacheKey(req);
+    let pageRes = searchCacheGet(key);
+    if (!pageRes) {
+      pageRes = await gatedRetry(gate, () => mteamSearch(req));
+      searchCacheSet(key, pageRes);
+    }
     rawCount += pageRes.items.length;
     for (const item of pageRes.items) {
       const norm = normalizeTorrent(item);
@@ -390,13 +432,12 @@ export async function searchBySource({
   maxPages = 1,
   minSeeders = 0,
   concurrency = 1,
-  minIntervalMs = 1200,
 } = {}) {
   const sourceType = source.type ?? 'award';
   const all = await listTitlesBySource(source);
   const batch = all.slice(offset, limit == null ? all.length : offset + Number(limit));
 
-  const gate = createGate(minIntervalMs);
+  const gate = getSharedGate();
   const results = await mapLimit(batch, concurrency, async (t) => {
     const base = {
       imdb: t.imdb,

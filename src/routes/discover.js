@@ -43,10 +43,10 @@ export default async function discoverRoutes(app) {
   });
 
   // 搜索 + 预览：按 source 取片单 → M-Team 按 IMDb 反查 → 聚合返回。只读，不下发。
-  // body: { source, limit, offset, perTitle, maxPages, minSeeders, concurrency, minIntervalMs }
+  // body: { source, limit, offset, perTitle, maxPages, minSeeders, concurrency }
   // 兼容旧调用：缺省 source 时按 { type:'award', award, status } 处理。
   app.post('/api/discover/search', async (req, reply) => {
-    const { source, award, status, limit, offset, perTitle, maxPages, minSeeders, concurrency, minIntervalMs } =
+    const { source, award, status, limit, offset, perTitle, maxPages, minSeeders, concurrency } =
       req.body ?? {};
     const src = source ?? { type: 'award', award, status };
     try {
@@ -58,7 +58,6 @@ export default async function discoverRoutes(app) {
         maxPages,
         minSeeders,
         concurrency,
-        minIntervalMs,
       });
     } catch (err) {
       return reply.code(502).send({ ok: false, error: err.message });
