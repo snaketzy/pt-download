@@ -106,6 +106,29 @@
 - 部署：`tar | ssh` 覆盖两文件 → `pm2 restart pt-download --update-env`（pid 1756208，online）。
 - 验证：两端 `POST /api/discover/search {"source":{"type":"name","category":"电影","name":"Forrest"}}` → `sourceType:"name"`、`found:1`（英文命中）；本机 `name:"阿甘"` → `tt0109830 阿甘正传`（中文命中）。两端结果一致。**未提交 git**。
 
+## 追加：电视按名称搜索（2026-12-04）
+- 已定范围：仅「电视 → 按名称」使用 M-Team 中英文关键词查询，限定电视类目，保留做种数过滤、翻页和已下载标记；电影及其他标签不变，不迁移数据库。
+- 执行顺序与交接：后端单元交付 API 及验证，页面单元读取后端约定后交付 UI；单元间以书面说明交接，不共享上下文。主 Agent 验证集成结果并维护本清单。未经明确同意不提交。
+
+| 文件 / 检查点 | 状态 |
+|---|---|
+| `src/sites/mteam.js`：传递已验证的电视类目参数 | 已完成：可选 `categories`；站点 `/torrent/categoryList` 的 `tvshow` 为 `403`（SD）、`402`（HD）、`435`（DVDiSo）、`438`（BluRay） |
+| `src/services/discover.js`：电视片名直搜及结果汇总 | 已完成并验证：仅 `source.type=name` 且 `category=电视` 绕开电影索引；复用翻页、做种过滤、退避及种子 ID 判重，缓存按类目隔离，候选再按电视类目白名单校验 |
+| `public/discover.html`：按类目与标签显示正确提示 | 已完成：仅电视「按名称」提示 M-Team 直搜，按候选计数并区分空结果与站点失败；直搜组默认展开，下载元数据沿用候选 IMDb 和服务端标题兜底 |
+| 中英文实测、电影回归检查、页面集成检查 | 已完成：本机浏览器「绝命毒师」与 `Breaking Bad` 均展示候选，无命中提示正确；真实电影 API 仍按 IMDb 命中 |
+| 公网服务部署 | 已完成：仅部署三个业务文件，SHA-256 校验通过，PM2 重启后公网中英文查询均通过 |
+
+- UI 交接：请求仍为 `POST /api/discover/search`，`source` 为 `{type:'name',category:'电视',name:关键词}`；命中时 `results` 只有一组，显示标题取 `chineseTitle`（原关键词去首尾空格，输入可为中文或英文），组级 `imdb` 为 `null`，`matchedVia` 为 `direct-keyword`（电影关键词兜底仍是 `keyword`）。候选表继续使用 `candidates`，IMDb、站点类目与已下载状态取候选自身的 `imdb`、`category`、`downloaded`。无可展示候选时 `total=count=0`、`results:[]`；站点失败仍返回带 `error` 的组；正数 `offset` 不重发查询。
+- 后端验证：真实站点 `Breaking Bad` 不限类目 194 条，限定电视类目 154 条，首 100 条仅见 `402`、`403`、`438`（不限类目还见 `404`、`405`、`419`）。通过本地 API，`绝命毒师` / `Breaking Bad` 各返回 1 组、20 个候选，其中 `tt0903747` 分别命中 12 / 13 条；空结果和 `offset=1` 回包已验证。模拟测试覆盖异类目及无类目的候选拦截、分页、做种过滤、种子 ID 判重、缓存隔离、`offset` 不发站点请求，以及电影索引和 `keyword` 兜底。真实索引单独只读查询取得 `Forrest` 的 `tt0109830`，完整电影 API 回归未通过（MDO 连接关闭）。`npm run test:parse` 和 `npm run test:match` 通过。
+- 集成复验：关闭轮询的本机独立实例 `127.0.0.1:6179` 中，浏览器默认筛选下两种剧名各展示 147 个候选，并默认展开资源；不存在的名称显示「M-Team 未找到符合条件的候选」。真实电影 API 重试成功，`Forrest` 按 IMDb 命中 `tt0109830`，返回 5 个候选。
+- 发布：Vultr 直连上传超时，改用已信任的上海 SSH 跳板和小缓冲 SCP；暂存文件的 SHA-256 校验与本地一致后安装，保留回滚包 `/var/tmp/pt-download-backup.gELHZ4cL/previous.tar`，仅重启 PM2 `pt-download`（PID `1896336`）。公网 `/discover` 命中新版提示，`/health` 数据库正常，qB 未接入与发布前一致。公网 API 单页验证「绝命毒师」20 个候选、`Breaking Bad` 19 个候选，各有 12 个 IMDb 精确匹配。用户已授权本地提交三个业务文件，不推送；本清单不随提交。
+
+## 追加：候选容量排序与组内标题筛选（2026-12-04）
+- `public/discover.html`：已完成并本地提交 `33b9158`，未推送。支持按容量从大到小排序，以及当前分组内按种子标题即时筛选。
+- 本机验证：以「权力的游戏」的 148 个候选验证容量降序、筛选命中数、无匹配提示及清空恢复。
+- 生产部署：已通过现有 SSH 跳板校验并原子替换单个页面文件，未重启服务；旧版备份位于 `/var/tmp/pt-download-discover.B3Nexqlo/discover.html`。
+- 公网验证：去除按部署注入的配置后，页面 SHA-256 与提交内容一致；本地下载禁用配置及 `/health` 状态保持不变。
+
 ## 待办 / 已知限制
 - **qB 未接入**：规则引擎自动下发会记 `failed`；需要时在服务器装 `qbittorrent-nox` 并改 `QB_BASE_URL`（注意系统盘仅剩 ~33G），同时把 `LOCAL_DOWNLOAD_ENABLED` 改回 `true` 以恢复「本地下载」按钮。
 - **Cloudflare 100s 超时**：`/api/discover/search` 单次可达数分钟，走公网域名会 524（内网直连不受影响）。详见 environment-and-ops.md §5。
