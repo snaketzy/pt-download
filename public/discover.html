@@ -186,6 +186,8 @@ const state = {};         // key → { acc, running, gen }
 // 其余类目待 mdo 索引表补 category 列与数据（后端未加列时对非「电影」降级为空）。
 const CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育'];
 let activeCategory = '电影';
+const isTvName = (key) => key === 'name' && activeCategory === '电视';
+const namePlaceholder = '中英文片名模糊匹配，如 阿甘 / Forrest';
 
 // 5 个 Tab 定义（过滤区 HTML 随 Tab 变化）。
 const TABS = [
@@ -220,7 +222,7 @@ const filterHTML = {
     '<div class="field"><label>最高分</label><input class="f-ratingMax" type="number" step="0.1" value="10"></div>',
   name:
     '<div class="field"><label>片名</label>' +
-    '<input class="f-name" placeholder="中英文片名模糊匹配，如 阿甘 / Forrest" autocomplete="off" spellcheck="false"></div>',
+    '<input class="f-name" placeholder="' + namePlaceholder + '" autocomplete="off" spellcheck="false"></div>',
 };
 
 function panelHTML(tab) {
@@ -251,6 +253,14 @@ function panelHTML(tab) {
 const catsEl = $('#cats');
 const tabsEl = $('#tabs');
 const mainEl = $('#main');
+const moduleSubtitle = $('.module-bar .sub');
+const defaultSubtitle = moduleSubtitle.textContent;
+
+function updateSubtitle() {
+  moduleSubtitle.textContent = isTvName(activeKey)
+    ? '输入中英文剧名，直接搜索 M-Team 电视资源'
+    : defaultSubtitle;
+}
 
 // 父级类目条：胶囊按钮，选中态高亮。
 function renderCats() {
@@ -367,21 +377,23 @@ function candidateHTML(c, f) {
 }
 
 // 标题：英文名在上（主）、中文名在下（小一号）；无英文名时退回中文/IMDb，无中文名只显英文。
-function filmHTML(f) {
+function filmHTML(f, tvNameSearch) {
   const cands = (f.candidates || []).slice().sort((a, b) => b.seeders - a.seeders);
   const primary = f.englishTitle || f.chineseTitle || f.imdb;
   const secondary = f.chineseTitle && f.chineseTitle !== primary ? f.chineseTitle : '';
-  const meta = [f.releaseYear || '—', f.imdb].join(' · ');
+  const meta = tvNameSearch ? 'M-Team 电视直搜' : [f.releaseYear || '—', f.imdb].join(' · ');
   const via = f.matchedVia === 'keyword' ? '<span class="badge cn" style="margin-right:6px">关键词兜底</span>' : '';
   const cnt = f.error
     ? '<span style="color:var(--err)">错误</span>'
     : via + '<b>' + f.candidateCount + '</b> 个候选';
   // 影片级标记：该影片只要有任一种子已下载，就在影片名后显示「已下载」。
   const doneFilm = cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
-  const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '');
+  const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '') + (tvNameSearch ? ' open' : '');
+  // 直搜的组标题是关键词，不是片名；不传组元数据，让下载记录回退到候选标题。
+  const candidateGroup = f.matchedVia === 'direct-keyword' ? null : f;
   const body = f.error
     ? '<div class="errmsg">⚠︎ ' + esc(f.error) + '</div>'
-    : (cands.length ? cands.map((c) => candidateHTML(c, f)).join('') : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
+    : (cands.length ? cands.map((c) => candidateHTML(c, candidateGroup)).join('') : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
     ' data-seeds="' + (cands[0] ? cands[0].seeders : 0) + '" data-found="' + (f.candidateCount ? '1' : '0') + '">' +
     '<div class="head"><span class="caret">▶</span>' +
@@ -409,6 +421,8 @@ function applySort(panel) {
   const onlyFound = panel.querySelector('.onlyFound').checked;
   const box = panel.querySelector('.results');
   const kids = [...box.children].filter((n) => n.classList.contains('film'));
+  const tvNameSearch = isTvName(panel.dataset.key);
+  if (tvNameSearch && !kids.length) return;
   kids.sort((a, b) => {
     if (mode === 'count') return (+b.dataset.count) - (+a.dataset.count);
     if (mode === 'seeds') return (+b.dataset.seeds) - (+a.dataset.seeds);
@@ -416,7 +430,8 @@ function applySort(panel) {
   });
   const frag = document.createDocumentFragment();
   for (const k of kids) {
-    k.style.display = (onlyFound && k.dataset.found === '0') ? 'none' : '';
+    const showError = tvNameSearch && k.classList.contains('err');
+    k.style.display = (onlyFound && k.dataset.found === '0' && !showError) ? 'none' : '';
     frag.appendChild(k);
   }
   box.innerHTML = '';
@@ -539,12 +554,13 @@ async function runSearch(key) {
   if (st.running) return;
 
   const source = buildSource(panel, key);
+  const tvNameSearch = isTvName(key);
   if ((key === 'director' || key === 'actor') && !source.person) {
     toast('请先输入' + (key === 'director' ? '导演' : '演员') + '姓名');
     return;
   }
   if (key === 'name' && !source.name) {
-    toast('请先输入片名关键词');
+    toast(tvNameSearch ? '请先输入剧名关键词' : '请先输入片名关键词');
     return;
   }
 
@@ -560,6 +576,10 @@ async function runSearch(key) {
   box.scrollTop = 0;
   panel.querySelector('.progress').classList.add('on');
   panel.querySelector('.barFill').style.width = '0';
+  if (tvNameSearch) {
+    panel.querySelector('.pTxt').textContent = '正在搜索 M-Team…';
+    panel.querySelector('.expandAll').textContent = '全部展开';
+  }
 
   const perTitle = +panel.querySelector('.f-perTitle').value || 50;
   const maxPages = +panel.querySelector('.f-maxPages').value || 1;
@@ -581,20 +601,38 @@ async function runSearch(key) {
       const frag = document.createDocumentFragment();
       for (const f of data.results) {
         const tmp = document.createElement('div');
-        tmp.innerHTML = filmHTML(f);
+        tmp.innerHTML = filmHTML(f, tvNameSearch);
         frag.appendChild(tmp.firstElementChild);
       }
       box.appendChild(frag);
-      renderStats(panel, st.acc);
       offset += data.count;
-      panel.querySelector('.barFill').style.width = Math.min(100, (offset / (total || 1)) * 100).toFixed(1) + '%';
-      panel.querySelector('.pTxt').textContent = '已搜 ' + offset + ' / ' + total + ' 部 · 限流自适应间隔 ' + (data.interval ?? '-') + 'ms';
+      if (!tvNameSearch) {
+        renderStats(panel, st.acc);
+        panel.querySelector('.barFill').style.width = Math.min(100, (offset / (total || 1)) * 100).toFixed(1) + '%';
+        panel.querySelector('.pTxt').textContent = '已搜 ' + offset + ' / ' + total + ' 部 · 限流自适应间隔 ' + (data.interval ?? '-') + 'ms';
+      }
       if (data.count === 0 || offset >= total) break;
+    }
+    if (tvNameSearch) {
+      const failed = st.acc.some((r) => r.error);
+      const count = st.acc.reduce((sum, r) => sum + r.candidateCount, 0);
+      panel.querySelector('.barFill').style.width = '100%';
+      panel.querySelector('.pTxt').textContent = failed ? 'M-Team 搜索失败' : '完成：共 ' + count + ' 个候选';
+      if (failed) {
+        panel.querySelector('.stats').innerHTML = '<span class="chip err">站点查询失败</span>';
+      } else {
+        panel.querySelector('.stats').innerHTML = '<span class="chip">候选合计<b>' + count + '</b></span>';
+        if (!count) box.innerHTML = '<div class="empty">M-Team 未找到符合条件的候选</div>';
+      }
+      if (st.acc.length) panel.querySelector('.expandAll').textContent = '全部收起';
+      applySort(panel);
+      return;
     }
     panel.querySelector('.pTxt').textContent = '完成：共 ' + total + ' 部';
     applySort(panel);
     if (!box.querySelector('.film')) box.innerHTML = '<div class="empty">共 0 部符合条件的影片</div>';
   } catch (err) {
+    if (tvNameSearch && gen !== st.gen) return;
     panel.querySelector('.pTxt').innerHTML = '<span style="color:var(--err)">失败：' + esc(err.message) + '</span>';
     if (!st.acc.length) box.innerHTML = '<div class="empty">搜索失败</div>';
   } finally {
@@ -663,7 +701,8 @@ function setupAutocomplete(input, list, role) {
 }
 
 // 空结果占位：非「电影」类目索引数据未接入时给出说明。
-function emptyPlaceholder() {
+function emptyPlaceholder(key) {
+  if (isTvName(key)) return '输入中英文剧名后点击「开始搜索」，直接查询 M-Team';
   return activeCategory === '电影'
     ? '填写条件后点击「开始搜索」'
     : '「' + esc(activeCategory) + '」类目索引数据尚未接入，搜索将返回空结果';
@@ -685,7 +724,10 @@ function resetPanel(key) {
   panel.querySelector('.pTime').textContent = '';
   panel.querySelector('.stats').innerHTML = '';
   panel.querySelector('.expandAll').textContent = '全部展开';
-  panel.querySelector('.results').innerHTML = '<div class="empty">' + emptyPlaceholder() + '</div>';
+  panel.querySelector('.results').innerHTML = '<div class="empty">' + emptyPlaceholder(key) + '</div>';
+  if (key === 'name') {
+    panel.querySelector('.f-name').placeholder = isTvName(key) ? '中英文剧名，如 三体 / The Three-Body Problem' : namePlaceholder;
+  }
 }
 
 // 切换父级类目：数据域变化，作废并清空各 Tab 的缓存结果。
@@ -693,12 +735,14 @@ function setCategory(cat) {
   if (cat === activeCategory) return;
   activeCategory = cat;
   renderCats();
+  updateSubtitle();
   for (const key of Object.keys(panels)) resetPanel(key);
 }
 
 // —— Tab 切换：各自保留条件与结果，结果区回到顶部 ——
 function activate(key) {
   activeKey = key;
+  updateSubtitle();
   for (const k of Object.keys(panels)) panels[k].classList.toggle('active', k === key);
   [...tabsEl.children].forEach((b) => b.classList.toggle('active', b.dataset.key === key));
   const box = panels[key].querySelector('.results');

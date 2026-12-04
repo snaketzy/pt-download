@@ -42,7 +42,7 @@ function extractImdbId(imdb) {
 
 // 搜索。imdb 传裸 tt 号即可（接口也接受完整 URL）；keyword 用于中英文片名。
 export async function search(
-  { keyword, imdb, pageNumber = 1, pageSize = 20, sortField = 'CREATED_DATE', sortType = 'DESC' } = {},
+  { keyword, imdb, categories, pageNumber = 1, pageSize = 20, sortField = 'CREATED_DATE', sortType = 'DESC' } = {},
   { timeoutMs = 20000 } = {},
 ) {
   if (!config.mteam.apiKey) throw new Error('MTEAM_API_KEY 未配置');
@@ -51,6 +51,7 @@ export async function search(
   if (imdb) body.imdb = imdb;
   else if (keyword) body.keyword = keyword;
   else throw new Error('搜索需提供 imdb 或 keyword');
+  if (categories?.length) body.categories = categories;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

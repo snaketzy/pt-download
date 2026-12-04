@@ -4,7 +4,7 @@ import { upsertDownload, listDownloadedTorrentIds } from '../repositories/downlo
 import * as qb from './qbittorrent.js';
 import * as feral from './feral.js';
 
-// 「搜索 + 预览」：从 mdo 库读取获奖片单，逐条按 IMDb 到 M-Team 反查候选种子。
+// 「搜索 + 预览」：从 mdo 库取片单逐条反查，或按电视片名直接查询 M-Team。
 // 搜索只读不下发；点到具体候选时，走 downloadCandidate 单条下发（需用户显式点击）。
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -16,6 +16,8 @@ const RATING_COLS = { imdb: 'rating_imdb', tmdb: 'rating_tmdb', metascore: 'rati
 // 都只有影片维度数据，故「电影」以外的类目做容错降级（见 categoryFilter）。
 export const CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育'];
 const DEFAULT_CATEGORY = '电影';
+// M-Team /torrent/categoryList 的 tvshow 分组：SD、HD、DVDiSo、BluRay。
+const MTEAM_TV_CATEGORIES = ['403', '402', '435', '438'];
 
 // 是否已给 movie_discover_index 加 category 列（探测结果缓存，避免每次查询都读元数据）。
 let indexHasCategoryCol = null;
@@ -94,14 +96,14 @@ function getSharedGate() {
   return sharedGate;
 }
 
-// 搜索结果短期缓存：同一 {imdb|keyword, page, pageSize} 在 TTL 内复用，
+// 搜索结果短期缓存：同一 {imdb|keyword, categories, page, pageSize} 在 TTL 内复用，
 // 减少前端分批加载 / 多标签页 / 重试对同一条件的重复 M-Team 调用。
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const SEARCH_CACHE_MAX = 500;
 const searchCache = new Map();
 
-function searchCacheKey({ imdb, keyword, pageNumber, pageSize }) {
-  return `${imdb ? `imdb:${imdb}` : `kw:${keyword}`}|${pageNumber}|${pageSize}`;
+function searchCacheKey({ imdb, keyword, categories, pageNumber, pageSize }) {
+  return JSON.stringify([imdb ? `imdb:${imdb}` : `kw:${keyword}`, categories ?? [], pageNumber, pageSize]);
 }
 
 function searchCacheGet(key) {
@@ -429,6 +431,7 @@ async function collectCandidates(gate, query, { perTitle, maxPages, minSeeders }
     rawCount += pageRes.items.length;
     for (const item of pageRes.items) {
       const norm = normalizeTorrent(item);
+      if (query.categories?.length && !query.categories.includes(norm.category)) continue;
       if (norm.seeders >= minSeeders) candidates.push(norm);
     }
     if (pageRes.items.length === 0 || page >= pageRes.totalPages) break;
@@ -448,6 +451,11 @@ async function searchOneTitle(gate, t, opts) {
   return { candidates: [], matchedVia: 'imdb' };
 }
 
+async function searchTvName(gate, keyword, opts) {
+  const { candidates } = await collectCandidates(gate, { keyword, categories: MTEAM_TV_CATEGORIES }, opts);
+  return { candidates, matchedVia: 'direct-keyword' };
+}
+
 // 逐条搜索并聚合。支持 limit/offset 分批，便于前端渐进渲染。
 export async function searchBySource({
   source = { type: 'award' },
@@ -459,11 +467,18 @@ export async function searchBySource({
   concurrency = 1,
 } = {}) {
   const sourceType = source.type ?? 'award';
-  const all = await listTitlesBySource(source);
+  const category = normalizeCategory(source.category);
+  const tvNameSearch = sourceType === 'name' && category === '电视';
+  const keyword = tvNameSearch ? String(source.name ?? '').trim() : null;
+  if (tvNameSearch && !keyword) throw new Error('请输入片名关键词');
+
+  const all = tvNameSearch
+    ? [{ imdb: null, chineseTitle: keyword, englishTitle: null, releaseYear: null, rawFilename: null }]
+    : await listTitlesBySource(source);
   const batch = all.slice(offset, limit == null ? all.length : offset + Number(limit));
 
   const gate = getSharedGate();
-  const results = await mapLimit(batch, concurrency, async (t) => {
+  const groups = await mapLimit(batch, concurrency, async (t) => {
     const base = {
       imdb: t.imdb,
       chineseTitle: t.chineseTitle,
@@ -474,36 +489,42 @@ export async function searchBySource({
     };
 
     try {
-      const { candidates, matchedVia } = await searchOneTitle(gate, t, { perTitle, maxPages, minSeeders });
+      const opts = { perTitle, maxPages, minSeeders };
+      const { candidates, matchedVia } = tvNameSearch
+        ? await searchTvName(gate, keyword, opts)
+        : await searchOneTitle(gate, t, opts);
       return { ...base, found: candidates.length > 0, candidateCount: candidates.length, candidates, matchedVia };
     } catch (err) {
       return { ...base, found: false, candidateCount: 0, candidates: [], error: err.message };
     }
   });
+  const results = tvNameSearch ? groups.filter((r) => r.found || r.error) : groups;
 
   // 标注「已下载」：只按 torrent_id（M-Team 种子 id）精确匹配，粒度是「种子」而非「影片」——
   // 不用 imdb_id 兜底，避免某影片下过任意一个种就把它的所有候选都误标「已下载」（本地/Feral 都算）。
-  try {
-    const torrentIds = await listDownloadedTorrentIds();
-    for (const r of results) {
-      for (const c of r.candidates) {
-        c.downloaded = c.torrentId ? torrentIds.has(String(c.torrentId)) : false;
+  if (results.some((r) => r.found)) {
+    try {
+      const torrentIds = await listDownloadedTorrentIds();
+      for (const r of results) {
+        for (const c of r.candidates) {
+          c.downloaded = c.torrentId ? torrentIds.has(String(c.torrentId)) : false;
+        }
       }
+    } catch {
+      /* 判重失败不影响搜索结果展示 */
     }
-  } catch {
-    /* 判重失败不影响搜索结果展示 */
   }
 
   return {
     ok: true,
     provider: 'mteam',
     sourceType,
-    category: normalizeCategory(source.category),
+    category,
     award: sourceType === 'award' ? source.award ?? '奥斯卡' : null,
     status: sourceType === 'award' ? source.status ?? '获奖' : null,
-    total: all.length,
+    total: tvNameSearch && batch.length > 0 ? results.length : all.length,
     offset,
-    count: batch.length,
+    count: results.length,
     interval: gate.interval,
     found: results.filter((r) => r.found).length,
     missing: results.filter((r) => !r.found && !r.error).length,
