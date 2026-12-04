@@ -78,21 +78,30 @@
   .toolrow label{color:var(--muted);font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer}
   .results{flex:1;min-height:0;overflow-y:auto;padding-right:4px}
   .film{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin-bottom:8px}
-  .film>.head{display:grid;grid-template-columns:34px 1fr auto auto;gap:12px;align-items:center;
+  .film>.head{display:grid;grid-template-columns:34px minmax(0,1fr) minmax(0,min(32%,240px)) minmax(max-content,1fr);gap:12px;align-items:center;
     border-radius:10px 10px 0 0;padding:11px 14px;cursor:pointer;user-select:none}
   .film>.head:hover{background:var(--panel2)}
   .film .caret{color:var(--muted);font-size:11px;transition:transform .15s}
   .film.open .caret{transform:rotate(90deg)}
-  .film .fname{font-weight:600;font-size:14px}
+  .film .fname{font-weight:600;font-size:14px;overflow-wrap:anywhere}
   .film .fsub{color:var(--muted);font-size:12px;margin-top:1px}
   .film .fmeta{color:var(--muted);font-size:12px;margin-top:3px}
-  .film .cnt{font-size:12px;color:var(--muted);white-space:nowrap}
+  .film .cnt{grid-column:4;justify-self:end;font-size:12px;color:var(--muted);white-space:nowrap}
   .film .cnt b{font-size:14px;color:var(--fg)}
+  .film .candidate-filter{grid-column:3;display:flex;align-items:center;gap:6px;
+    color:var(--muted);font-size:12px;white-space:nowrap;cursor:text}
+  .film .candidate-filter input{flex:1;width:100%;min-width:0;padding:6px 8px}
+  @media (max-width:640px){
+    .film>.head{grid-template-columns:20px minmax(0,1fr) auto}
+    .film .cnt{grid-column:3;grid-row:1}
+    .film .candidate-filter{grid-column:2/-1;grid-row:2}
+  }
   .film.none .fname{color:var(--muted);font-weight:500}
   .film.err{border-color:#3a2620}
   .film .body{display:none;border-top:1px solid var(--line);border-radius:0 0 10px 10px;padding:6px 8px 8px}
   .film.open .body{display:block}
   .cand{display:grid;grid-template-columns:44px 1fr auto auto;gap:12px;align-items:center;padding:8px 8px;border-radius:8px}
+  .cand[hidden]{display:none}
   .cand:hover{background:var(--panel2)}
   .cand img{width:44px;height:62px;object-fit:cover;border-radius:5px;background:#222;display:block}
   .cand .t{font-size:12.5px;word-break:break-all;line-height:1.45}
@@ -240,7 +249,8 @@ function panelHTML(tab) {
     '<section class="toolrow">' +
     '<label><input type="checkbox" class="onlyFound"> 仅显示有候选</label>' +
     '<label>排序 <select class="sort"><option value="year">按年份</option>' +
-    '<option value="count">按候选数</option><option value="seeds">按最热做种</option></select></label>' +
+    '<option value="count">按候选数</option><option value="seeds">按最热做种</option>' +
+    '<option value="size">按容量（从大到小）</option></select></label>' +
     '<span class="sp"></span>' +
     '<button class="ghost expandAll">全部展开</button>' +
     '</section>' +
@@ -368,7 +378,7 @@ function candidateHTML(c, f) {
     '</div></div></div>';
   // 已下载标记紧跟在种子（影片）名称之后，便于一眼看出该种子是否已下载过。
   const doneTag = c.downloaded ? ' <span class="badge done">已下载</span>' : '';
-  return '<div class="cand">' + poster +
+  return '<div class="cand" data-seeds="' + (c.seeders || 0) + '">' + poster +
     '<div><div class="t">' + esc(c.title) + doneTag + '</div><div class="b">' + badges(c) + '</div></div>' +
     '<div class="r"><div class="size">' + fmtGiB(c.sizeGiB) + '</div>' +
     '<div class="' + seedsCls + '">' + c.seeders + ' seed</div>' +
@@ -385,7 +395,10 @@ function filmHTML(f, tvNameSearch) {
   const via = f.matchedVia === 'keyword' ? '<span class="badge cn" style="margin-right:6px">关键词兜底</span>' : '';
   const cnt = f.error
     ? '<span style="color:var(--err)">错误</span>'
-    : via + '<b>' + f.candidateCount + '</b> 个候选';
+    : via + '<span class="filtered-count"></span><b>' + f.candidateCount + '</b> 个候选';
+  const filter = !f.error && cands.length
+    ? '<label class="candidate-filter">筛选 <input type="search" placeholder="输入种子标题关键词" autocomplete="off" spellcheck="false"></label>'
+    : '';
   // 影片级标记：该影片只要有任一种子已下载，就在影片名后显示「已下载」。
   const doneFilm = cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
   const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '') + (tvNameSearch ? ' open' : '');
@@ -393,14 +406,17 @@ function filmHTML(f, tvNameSearch) {
   const candidateGroup = f.matchedVia === 'direct-keyword' ? null : f;
   const body = f.error
     ? '<div class="errmsg">⚠︎ ' + esc(f.error) + '</div>'
-    : (cands.length ? cands.map((c) => candidateHTML(c, candidateGroup)).join('') : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
+    : (cands.length
+        ? '<div class="empty filter-empty" style="padding:20px 0" hidden>没有符合筛选条件的种子</div>' +
+          cands.map((c) => candidateHTML(c, candidateGroup)).join('')
+        : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
     ' data-seeds="' + (cands[0] ? cands[0].seeders : 0) + '" data-found="' + (f.candidateCount ? '1' : '0') + '">' +
     '<div class="head"><span class="caret">▶</span>' +
     '<div><div class="fname">' + esc(primary) + doneFilm + '</div>' +
     (secondary ? '<div class="fsub">' + esc(secondary) + '</div>' : '') +
     '<div class="fmeta">' + esc(meta) + '</div></div>' +
-    '<div class="cnt">' + cnt + '</div></div>' +
+    filter + '<div class="cnt" aria-live="polite">' + cnt + '</div></div>' +
     '<div class="body">' + body + '</div></article>';
 }
 
@@ -416,20 +432,51 @@ function renderStats(panel, acc) {
     '<span class="chip">候选合计<b>' + total + '</b></span>';
 }
 
+function filterCandidates(input) {
+  const film = input.closest('.film');
+  const keyword = input.value.trim().toLowerCase();
+  let matches = 0;
+  for (const candidate of film.querySelectorAll('.cand')) {
+    const title = candidate.querySelector('.split').dataset.title;
+    candidate.hidden = !title.toLowerCase().includes(keyword);
+    if (!candidate.hidden) matches += 1;
+  }
+  film.querySelector('.filtered-count').textContent = keyword ? matches + ' / ' : '';
+  film.querySelector('.filter-empty').hidden = matches !== 0;
+  if (keyword) film.classList.add('open');
+}
+
+function sortCandidates(film, bySize) {
+  const body = film.querySelector('.body');
+  const mode = bySize ? 'size' : 'seeds';
+  if ((body.dataset.order || 'seeds') === mode) return;
+  const candidates = [...body.querySelectorAll('.cand')].map((node) => ({
+    node,
+    seeds: Number(node.dataset.seeds) || 0,
+    size: Number(node.querySelector('.split').dataset.size) || 0,
+  }));
+  candidates.sort((a, b) => (bySize ? b.size - a.size : 0) || b.seeds - a.seeds);
+  for (const { node } of candidates) body.appendChild(node);
+  body.dataset.order = mode;
+}
+
 function applySort(panel) {
   const mode = panel.querySelector('.sort').value;
   const onlyFound = panel.querySelector('.onlyFound').checked;
   const box = panel.querySelector('.results');
   const kids = [...box.children].filter((n) => n.classList.contains('film'));
   const tvNameSearch = isTvName(panel.dataset.key);
-  if (tvNameSearch && !kids.length) return;
-  kids.sort((a, b) => {
-    if (mode === 'count') return (+b.dataset.count) - (+a.dataset.count);
-    if (mode === 'seeds') return (+b.dataset.seeds) - (+a.dataset.seeds);
-    return (+a.dataset.year) - (+b.dataset.year);
-  });
+  if (!kids.length) return;
+  if (mode !== 'size') {
+    kids.sort((a, b) => {
+      if (mode === 'count') return (+b.dataset.count) - (+a.dataset.count);
+      if (mode === 'seeds') return (+b.dataset.seeds) - (+a.dataset.seeds);
+      return (+a.dataset.year) - (+b.dataset.year);
+    });
+  }
   const frag = document.createDocumentFragment();
   for (const k of kids) {
+    sortCandidates(k, mode === 'size');
     const showError = tvNameSearch && k.classList.contains('err');
     k.style.display = (onlyFound && k.dataset.found === '0' && !showError) ? 'none' : '';
     frag.appendChild(k);
@@ -602,7 +649,9 @@ async function runSearch(key) {
       for (const f of data.results) {
         const tmp = document.createElement('div');
         tmp.innerHTML = filmHTML(f, tvNameSearch);
-        frag.appendChild(tmp.firstElementChild);
+        const film = tmp.firstElementChild;
+        sortCandidates(film, panel.querySelector('.sort').value === 'size');
+        frag.appendChild(film);
       }
       box.appendChild(frag);
       offset += data.count;
@@ -757,7 +806,11 @@ for (const t of TABS) {
   panel.querySelector('.sort').addEventListener('change', () => applySort(panel));
   panel.querySelector('.onlyFound').addEventListener('change', () => applySort(panel));
   panel.querySelector('.expandAll').addEventListener('click', () => expandAll(panel));
+  panel.querySelector('.results').addEventListener('input', (e) => {
+    if (e.target.matches('.candidate-filter input')) filterCandidates(e.target);
+  });
   panel.querySelector('.results').addEventListener('click', (e) => {
+    if (e.target.closest('.candidate-filter')) return;
     const item = e.target.closest('.dl-item');
     if (item) {
       const split = item.closest('.split');
