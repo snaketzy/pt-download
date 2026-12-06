@@ -6,6 +6,7 @@
 > 修订：v2 —— 数据源由「扩充 `movies`」改为「独立索引表」（`movies` 是已入库影片库，禁止写入未入库影片）
 > 修订：v3 —— 逐节标注实现状态（见 §0 总览）
 > 修订：v4 —— 新增「父级类目」层（电影 / 电视 / 纪录片 / 动漫 / 体育），现有 5 Tab 归属「电影」，请求携带 `category`（见 §1.4、§5.1、§6.3）
+> 修订：v5 —— 补齐按名称、M-Team 全站种子关键词和即时下发反馈的现行规范（见 §5、§6.3、§8）。
 
 ---
 
@@ -15,7 +16,7 @@
 |---|---|---|---|
 | §4.2 / §4.4 | 建 `movie_discover_index` / `movie_discover_credit` + 迁移 | mdo | ⏳ 需在 mdo 仓库核对（pt-download 已按此表结构读取） |
 | §4.3 | 采集脚本填充索引表 | mdo | ⏳ 需在 mdo 仓库核对 |
-| §5 / §7 | 前端 5 Tab + 固定视口 + 自动补全 | pt-download | ✅ 已实现（[public/discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L148-L178)） |
+| §5 / §7 | 前端 7 Tab + 固定视口 + 自动补全 + 即时下发反馈 | pt-download | ✅ 已实现（[public/discover.html](../public/discover.html)） |
 | §6.1 | `listTitlesBySource` / `searchBySource` / `listPeople` 读索引表 | pt-download | ✅ 已实现（[services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L164-L275)） |
 | §6.2 | `facets` 扩展 + `people` 新增 + `search` 增加 `source` | pt-download | ✅ 已实现（[routes/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L19-L83)） |
 | §6.3 | `search` 契约（`source` 入参 + 结果 `sourceType`） | pt-download | ✅ 已实现（[services/discover.js](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/services/discover.js#L325-L386)） |
@@ -47,20 +48,21 @@
 ```
 [Tab 过滤条件] → 取出一批影片(含 imdb_id) → M-Team 按 IMDb 反查 → 聚合候选卡片 → 人工点选下发 qB
 ```
-差异只在「第一步怎么取片单」。因此改造重点是**把取片单抽象成可插拔的 source**，其余（限流门、聚合、卡片、下发）完全复用。
+对片单类搜索，差异在「第一步怎么取片单」。直搜绕过片单，直接按关键词查 M-Team；两种路径共用限流、候选展示与下发。
 
-### 1.4 父级类目（v4 新增）
-在 5 个 Tab 之上再加一层**父级类目**，用于区分影片的内容品类：
+### 1.4 父级类目
+父级类目用于区分影片的内容品类；「搜全站种子关键词」始终不限类目：
 
 ```
-[父级类目：电影 | 电视 | 纪录片 | 动漫 | 体育]   ← 新增
-        └── 子 Tab：按奖项 / 导演 / 演员 / 年份 / 评分   ← 现有，全部归属「电影」
+[父级类目：电影 | 电视 | 纪录片 | 动漫 | 体育]
+        └── 按奖项 / 按导演 / 按演员 / 按年份 / 按评分 / 按名称
+[独立于父级类目] 搜全站种子关键词
 ```
 
 - 类目枚举由后端 `CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育']` 定义，「电影」为默认类目。
 - 现有 5 个 Tab 的取片逻辑（奖项对照表 + 索引表）目前**仅覆盖「电影」**，故子 Tab 归属「电影」。
-- 切换类目只改变请求参数 `source.category`，**不改变子 Tab 结构**；其余下游流水线完全复用。
-- 前端切换类目时作废并清空各子 Tab 的在途搜索与缓存（代际守卫 `gen`），避免旧类目结果串入。
+- 切换类目不改变 Tab 排列。仅作废并清空受类目影响的 Tab 的在途搜索与结果（代际守卫 `gen`）；全站关键词的查询和结果保留。
+- 「电视 → 按名称」直搜 M-Team 电视种子，不依赖影片索引；全站直搜也不受索引类目降级影响。
 
 > **容错降级**：`movie_discover_index` 目前（v4 时点）尚无 `category` 列。后端在启动后首次需要时探测该列是否存在并缓存：
 > - 未加列 → 仅「电影」返回真实片单，其余类目返回空片单（前端给出「类目索引数据尚未接入」提示）；
@@ -221,11 +223,10 @@ ALTER TABLE movie_discover_index
 | 按演员 | 演员姓名输入框（自动补全）+ 可选角色名 | `department='Acting'`，角色名匹配 `character` |
 | 按年份 | 起始年 / 结束年 | `release_year BETWEEN from AND to`，默认近 10 年 |
 | 按评分 | 来源下拉（IMDb/TMDB/Metascore）+ 最低/最高分 | `rating_x BETWEEN min AND max`，默认 IMDb ≥ 7.0 |
+| 按名称 | 中英文片名或剧名 | 电影先匹配影片索引，再查 M-Team；电视直接查 M-Team 电视种子 |
+| 搜全站种子关键词 | 种子关键词 + 每页条数 + 最多页数 + 最小做种 | 位于「按名称」右侧；直接查 M-Team，不依赖影片索引、不受当前类目限制 |
 
-> 实现状态：5 个 Tab 与上述控件均 ✅ 已实现（[discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L148-L178)、[buildSource](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L427-L451)）。
-
-> **父级类目（v4 新增）**：以上 5 个 Tab 为子层级，均归属父级类目「电影」。页首新增父级类目条（`电影 / 电视 / 纪录片 / 动漫 / 体育`），切换时仅改变请求 `source.category`，并作废、清空各子 Tab 的缓存与在途搜索。
-> 实现落地：[类目条 HTML](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L144)、[renderCats / setCategory / resetPanel](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html#L226-L234)。
+> 实现：[页面 Tab 与请求组装](../public/discover.html)、[搜索分流](../src/services/discover.js)。
 
 ### 5.2 共用区域（跨 Tab 一致）
 - 搜索按钮、进度条与限流间隔展示。
@@ -239,6 +240,13 @@ ALTER TABLE movie_discover_index
 - **标题显示**：英文名在上（大字）、中文名在下（小一号）；无中文名只显英文。
 - **固定视口**：整页不滚动；滚动区域限定在「工具栏 ↔ 结果列表」之间。
 - 重新搜索后结果区**自动回到顶部**。
+
+### 5.4 全站直搜与下发反馈
+- **搜索入口**：片名用「按名称」；站内资源关键词（如「电影频道」）用「搜全站种子关键词」。全站直搜结果默认展开，按候选数统计，不使用「共 N 部」；零候选和站点查询失败分别提示。
+- **下发目标**：主按钮走本地 qBittorrent，下拉可选 Feral · Transmission；若部署未启用本地下载，Feral 仍可选择。搜索只预览候选，不会自动下发。
+- **下发成功**：按钮短暂显示「已添加·本地」或「已添加·Feral」，种子标题旁立即显示「已下载」。按 M-Team 种子 ID 更新已渲染的同一种子，不重新搜索，不标记同影片的其他版本。
+- **下发失败或重试**：失败提示原因，不新增标记；已经存在的标记不清除。按钮恢复后仍可换目标或重投，同一种子不会叠加徽章。
+- **状态口径**：「已下载」表示已有下发记录，不表示影片文件已下载完成。重新查询时按种子 ID 从本地和共享下载记录恢复标记，不按 IMDb ID 兜底。片单分组可汇总标记；全站分组只是关键词，不整体标记，也不提供按该分组追新。
 
 ---
 
@@ -300,7 +308,7 @@ FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
 | POST | `/api/discover/download` | ✅ 保持原契约不变（[routes/discover.js L64](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/src/routes/discover.js#L64)） |
 
 ### 6.3 `/api/discover/search` 契约（✅ 已实现）
-请求（`source.category` 为父级类目，缺省按「电影」处理）：
+请求（类目相关搜索的 `source.category` 缺省按「电影」处理；全站关键词请求不带类目）：
 ```jsonc
 {
   "source": { "type": "award",  "category": "电影", "award": "奥斯卡", "status": "获奖" },
@@ -308,30 +316,32 @@ FROM movie_discover_index WHERE <ratingCol> BETWEEN ? AND ?
   // 或 { "type": "actor",    "category": "电影", "person": "Tom Hanks", "character": "" }
   // 或 { "type": "year",     "category": "电影", "yearFrom": 2015, "yearTo": 2024 }
   // 或 { "type": "rating",   "category": "电影", "ratingSource": "imdb", "ratingMin": 7, "ratingMax": 10 }
+  // 或 { "type": "name", "category": "电影", "name": "阿甘" }
+  // 或 { "type": "torrent-keyword", "keyword": "电影频道" }
   "limit": 8, "offset": 0, "perTitle": 8, "maxPages": 1,
   "minSeeders": 0, "concurrency": 1
 }
 ```
-响应：保持现有结构，`results[]` 增加 `sourceType`；顶层新增 `category`（回显规范化后的类目，缺省为「电影」）。
-> `category` 经 `normalizeCategory()` 规范化；`movie_discover_index` 未加 `category` 列时，非「电影」类目返回空片单（`total: 0`），见 §1.4。
+响应：`results[]` 包含 `sourceType`；顶层 `category` 回显规范化后的类目，全站直搜为 `null`。直搜命中时以一组候选返回，`matchedVia: "direct-keyword"`。
+> `movie_discover_index` 未加 `category` 列时，依赖该索引的非「电影」查询降级为空片单（`total: 0`），不影响电视片名直搜和全站直搜。
 
 ---
 
 ## 7. 前端设计（✅ 已实现）
-（同 v1：5 Tab + 固定视口 + 导演/演员自动补全 + 英文主/中文次标题 + 复用现有卡片与下发。）
-实现落地见 [public/discover.html](file:///Users/jerry/Working/芮智联睿/Repositories/pt-download/public/discover.html)：Tab 定义 L148-L178、`buildSource` 组装请求 L427-L451。
+实现见 [public/discover.html](../public/discover.html)：`TABS` 定义顺序，`buildSource` 组装请求，`downloadOne` 和 `markTorrentDownloaded` 更新下发反馈。
 
 ---
 
 ## 8. 验收标准
-pt-download 侧（以下 5 项）✅ 已实现；跨仓库项待 mdo 数据到位后回归：
+pt-download 侧已实现；跨仓库项待 mdo 数据到位后回归：
 
-- [x] `/discover` 5 个 Tab 可切换、各自保留状态。
+- [x] `/discover` 7 个 Tab 可切换、各自保留状态。
 - [x] 「按奖项」与现状一致（回归无退化）。
 - [x] 导演/演员/年份/评分四个 Tab 能正确过滤，并真实打通 M-Team 反查与下发。
 - [x] `/api/discover/people` 自动补全可用。
 - [x] 整页不滚动，切 Tab / 重搜后回到顶部。
-- [x] 父级类目条（电影 / 电视 / 纪录片 / 动漫 / 体育）可切换，切换后作废并清空各子 Tab 结果。
+- [x] 全站关键词 Tab 位于「按名称」右侧；搜「电影频道」有候选，切换父级类目清空受影响的 Tab，保留全站结果。
+- [x] 模拟下发成功后对应种子即时出现一个标记；失败不新增标记，重复成功不叠加，均不重新请求搜索。
 - [ ] **mdo `movie_discover_index` 已加 `category` 列并填充类目** —— 依赖 mdo 侧执行，待核对（未加列时非「电影」类目返回空片单）。
 - [ ] **mdo `movies` 未被写入**（仍 109 行）—— 依赖 mdo 侧执行，待核对。
 
