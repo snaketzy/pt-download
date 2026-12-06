@@ -456,6 +456,25 @@ async function searchTvName(gate, keyword, opts) {
   return { candidates, matchedVia: 'direct-keyword' };
 }
 
+export async function searchFollowUpCandidates(work) {
+  if (work.site !== 'mteam' || !CATEGORIES.includes(work.category)) throw new Error('不支持的追新站点或类别');
+  const gate = getSharedGate();
+  const opts = { perTitle: 100, maxPages: 3, minSeeders: 0 };
+  let result;
+  if (work.category === '电视' && !work.imdbId) {
+    result = await searchTvName(gate, work.title, opts);
+  } else if (work.imdbId) {
+    const query = { imdb: work.imdbId };
+    if (work.category === '电视') query.categories = MTEAM_TV_CATEGORIES;
+    result = await collectCandidates(gate, query, opts);
+  } else {
+    throw new Error('非电视直搜的追新规则需要 IMDb 编号');
+  }
+  return result.candidates
+    .filter((c) => c.torrentId && /^\d{1,64}$/.test(c.torrentId) && c.title?.trim() && c.title.length <= 1024)
+    .map((c) => ({ ...c, sizeBytes: Number.isSafeInteger(c.sizeBytes) && c.sizeBytes >= 0 ? c.sizeBytes : 0 }));
+}
+
 // 逐条搜索并聚合。支持 limit/offset 分批，便于前端渐进渲染。
 export async function searchBySource({
   source = { type: 'award' },

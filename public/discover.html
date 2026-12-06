@@ -29,10 +29,19 @@
   .nav-item.active{background:var(--panel2);color:var(--fg);box-shadow:inset 2px 0 0 var(--accent)}
   .nav-item .dot{flex:0 0 auto;width:7px;height:7px;border-radius:2px;background:var(--accent)}
   .content{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+  .content[hidden]{display:none}
   .module-bar{flex:0 0 auto;background:linear-gradient(180deg,#0b0b0f 60%,rgba(11,11,15,.85));
     border-bottom:1px solid var(--line);padding:14px 24px;display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
   .module-bar h1{font-size:17px;margin:0;font-weight:700;letter-spacing:.3px}
   .module-bar .sub{color:var(--muted);font-size:12px}
+  #follow-up-main{overflow-y:auto}
+  .follow-up-head{justify-content:space-between;align-items:center}
+  .follow-up-head h1{display:inline-block;margin-right:12px}
+  .follow-up-work{margin-bottom:10px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+  .follow-up-work summary{padding:12px 16px;cursor:pointer;overflow-wrap:anywhere}
+  .follow-up-work .meta{margin-left:8px;color:var(--muted);font-size:12px}
+  .follow-up-rule{padding:10px 16px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  .follow-up-rule ul{margin:6px 0;padding-left:20px}
   .tabs{flex:0 0 auto;display:flex;gap:2px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--line)}
   .tab{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;
     padding:12px 18px;font-size:13px;font-weight:600;cursor:pointer}
@@ -119,8 +128,10 @@
   .cand .seeds{color:var(--ok);font-size:12px;font-variant-numeric:tabular-nums}
   .cand .seeds.low{color:var(--warn)}
   .cand .date{color:var(--muted);font-size:11px;margin-top:3px}
-  .cand .act{display:flex;align-items:center;padding-left:4px}
+  .cand .act{display:flex;align-items:center;gap:6px;padding-left:4px}
   .cand .act button{padding:7px 14px;font-size:12px;min-width:72px}
+  .cand .act button.follow-up{min-width:0;padding-inline:10px}
+  .cand .act button.follow-up.is-followed{background:transparent;border:1px solid var(--line);color:var(--fg)}
   .cand .act button.done{background:transparent;border:1px solid var(--ok);color:var(--ok);cursor:default;opacity:1}
   .cand .act button.fail{background:var(--err)}
   /* 部署开关关闭「本地下载」时的灰置态（VPS 未接 qBittorrent） */
@@ -165,10 +176,11 @@
 <aside class="sidebar">
   <div class="brand">PT-Download <b>·</b></div>
   <nav class="nav" id="nav">
-    <button class="nav-item active" data-key="mteam"><span class="dot"></span>M-Team</button>
+    <button class="nav-item active" data-key="mteam" aria-current="page" aria-controls="mteam-view"><span class="dot"></span>M-Team</button>
+    <button class="nav-item" data-key="follow-up" aria-controls="follow-up-view"><span class="dot"></span>追新</button>
   </nav>
 </aside>
-<div class="content">
+<div class="content" id="mteam-view">
   <div class="module-bar">
     <h1>M-Team</h1>
     <span class="sub">数据源 mdo 索引表 → M-Team 按 IMDb 反查（无命中时按片名兜底） · 候选可下发到本机 qBittorrent 或 Feral Transmission</span>
@@ -176,6 +188,16 @@
   <nav class="cats" id="cats"></nav>
   <nav class="tabs" id="tabs"></nav>
   <main id="main"></main>
+</div>
+<div class="content" id="follow-up-view" hidden>
+  <div class="module-bar follow-up-head">
+    <div><h1>追新</h1><span class="sub">已保存的作品、筛选规则和种子 <span id="follow-up-read-only" hidden>（仅供查看）</span></span></div>
+    <button class="ghost" id="follow-up-reload">刷新清单</button>
+  </div>
+  <main id="follow-up-main">
+    <div id="follow-up-status" class="empty" role="status"></div>
+    <div id="follow-up-list"></div>
+  </main>
 </div>
 <div id="toast"></div>
 
@@ -185,6 +207,8 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({'&':'&
 const fmtGiB = (g) => (g == null ? '-' : (g >= 100 ? g.toFixed(0) : g.toFixed(2)) + ' GiB');
 // 后端注入的部署开关：未接入 qBittorrent 的部署（如 VPS）会置 localDownloadEnabled=false
 const LOCAL_DL_ENABLED = !(window.__PT_FLAGS__ && window.__PT_FLAGS__.localDownloadEnabled === false);
+const FOLLOW_UP_READ_ONLY = window.__PT_FLAGS__?.followUpReadOnly === true;
+document.getElementById('follow-up-read-only').hidden = !FOLLOW_UP_READ_ONLY;
 
 let facets = [];          // 奖项 → 结果 选项（来自 /api/discover/facets）
 let activeKey = 'award';
@@ -375,7 +399,7 @@ function candidateHTML(c, f) {
     '<div class="dl-menu" hidden>' +
     '<button class="dl-item" data-target="local"' + localOff + '>本地 · qBittorrent' + (LOCAL_DL_ENABLED ? '' : '（不可用）') + '</button>' +
     '<button class="dl-item" data-target="feral">Feral · Transmission</button>' +
-    '</div></div></div>';
+    '</div></div>' + (FOLLOW_UP_READ_ONLY ? '' : '<button class="follow-up" title="按当前片名和筛选条件追新">追新</button>') + '</div>';
   // 已下载标记紧跟在种子（影片）名称之后，便于一眼看出该种子是否已下载过。
   const doneTag = c.downloaded ? ' <span class="badge done">已下载</span>' : '';
   return '<div class="cand" data-seeds="' + (c.seeders || 0) + '">' + poster +
@@ -387,7 +411,7 @@ function candidateHTML(c, f) {
 }
 
 // 标题：英文名在上（主）、中文名在下（小一号）；无英文名时退回中文/IMDb，无中文名只显英文。
-function filmHTML(f, tvNameSearch) {
+function filmHTML(f, tvNameSearch, { site, category }) {
   const cands = (f.candidates || []).slice().sort((a, b) => b.seeders - a.seeders);
   const primary = f.englishTitle || f.chineseTitle || f.imdb;
   const secondary = f.chineseTitle && f.chineseTitle !== primary ? f.chineseTitle : '';
@@ -397,7 +421,7 @@ function filmHTML(f, tvNameSearch) {
     ? '<span style="color:var(--err)">错误</span>'
     : via + '<span class="filtered-count"></span><b>' + f.candidateCount + '</b> 个候选';
   const filter = !f.error && cands.length
-    ? '<label class="candidate-filter">筛选 <input type="search" placeholder="输入种子标题关键词" autocomplete="off" spellcheck="false"></label>'
+    ? '<label class="candidate-filter">筛选 <input type="search" maxlength="512" placeholder="关键词用逗号分隔" title="支持中英文逗号，所有关键词都须命中种子标题" autocomplete="off" spellcheck="false"></label>'
     : '';
   // 影片级标记：该影片只要有任一种子已下载，就在影片名后显示「已下载」。
   const doneFilm = cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
@@ -411,6 +435,8 @@ function filmHTML(f, tvNameSearch) {
           cands.map((c) => candidateHTML(c, candidateGroup)).join('')
         : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
+    ' data-site="' + esc(site) + '" data-category="' + esc(category) + '" data-title="' + esc(primary) + '"' +
+    ' data-imdb="' + esc(f.imdb || '') + '"' +
     ' data-seeds="' + (cands[0] ? cands[0].seeders : 0) + '" data-found="' + (f.candidateCount ? '1' : '0') + '">' +
     '<div class="head"><span class="caret">▶</span>' +
     '<div><div class="fname">' + esc(primary) + doneFilm + '</div>' +
@@ -432,18 +458,22 @@ function renderStats(panel, acc) {
     '<span class="chip">候选合计<b>' + total + '</b></span>';
 }
 
+function parseCandidateKeywords(value) {
+  return value.split(/[,，]/).map((part) => part.trim().toLowerCase()).filter(Boolean);
+}
+
 function filterCandidates(input) {
   const film = input.closest('.film');
-  const keyword = input.value.trim().toLowerCase();
+  const keywords = parseCandidateKeywords(input.value);
   let matches = 0;
   for (const candidate of film.querySelectorAll('.cand')) {
-    const title = candidate.querySelector('.split').dataset.title;
-    candidate.hidden = !title.toLowerCase().includes(keyword);
+    const title = candidate.querySelector('.split').dataset.title.toLowerCase();
+    candidate.hidden = !keywords.every((keyword) => title.includes(keyword));
     if (!candidate.hidden) matches += 1;
   }
-  film.querySelector('.filtered-count').textContent = keyword ? matches + ' / ' : '';
+  film.querySelector('.filtered-count').textContent = keywords.length ? matches + ' / ' : '';
   film.querySelector('.filter-empty').hidden = matches !== 0;
-  if (keyword) film.classList.add('open');
+  if (keywords.length) film.classList.add('open');
 }
 
 function sortCandidates(film, bySize) {
@@ -508,6 +538,109 @@ function toast(msg) {
 // 关闭所有下载目标下拉菜单。
 function closeDlMenus() {
   document.querySelectorAll('.dl-menu').forEach((m) => { m.hidden = true; });
+}
+
+let followUpMembership = new Map();
+let followUpRequest = 0;
+
+function followUpRowKey({ site, category, title, imdbId, imdb }, torrentId) {
+  const id = imdbId || imdb;
+  return JSON.stringify([site, category, id ? 'imdb:' + id : 'title:' + title.trim().toLowerCase(), torrentId]);
+}
+
+function followUpButtonKeys(film, button) {
+  const torrentId = button.closest('.cand').querySelector('.split').dataset.tid;
+  return followUpMembership.get(followUpRowKey(film.dataset, torrentId)) || new Set();
+}
+
+function syncFollowUpButtons(film) {
+  if (film.dataset.followUpBusy) return;
+  film.querySelectorAll('.follow-up').forEach((button) => {
+    const followed = followUpButtonKeys(film, button).size > 0;
+    button.classList.toggle('is-followed', followed);
+    button.textContent = followed ? '取消追新' : '追新';
+    button.title = followed ? '取消收录此种子的追新规则' : '按当前片名和筛选条件追新';
+  });
+}
+
+async function refreshFollowUpMembership() {
+  if (FOLLOW_UP_READ_ONLY) return;
+  const request = ++followUpRequest;
+  try {
+    const response = await fetch('/api/discover/follow-ups?membership=1');
+    const data = await response.json();
+    if (!response.ok || !data.ok || request !== followUpRequest) return;
+    const index = new Map();
+    for (const work of data.works) {
+      for (const rule of work.rules) {
+        for (const candidate of rule.candidates) {
+          const key = followUpRowKey(work, candidate.torrentId);
+          if (!index.has(key)) index.set(key, new Set());
+          index.get(key).add(rule.ruleKey);
+        }
+      }
+    }
+    followUpMembership = index;
+    document.querySelectorAll('.film').forEach(syncFollowUpButtons);
+  } catch {
+    /* 查询失败保留当前状态，不阻塞站点搜索。 */
+  }
+}
+
+async function toggleFollowUp(button) {
+  if (FOLLOW_UP_READ_ONLY) return;
+  const film = button.closest('.film');
+  if (film.dataset.followUpBusy) return;
+  const ruleKeys = [...followUpButtonKeys(film, button)];
+  const filter = film.querySelector('.candidate-filter input').value;
+  const candidates = [...film.querySelectorAll('.cand:not([hidden]) .split')].map(({ dataset }) => ({
+    torrentId: dataset.tid,
+    title: dataset.title,
+    sizeBytes: Number(dataset.size),
+    freeType: dataset.free,
+  }));
+  const { site, category, title, imdb } = film.dataset;
+  if (!ruleKeys.length && !candidates.length) return;
+  const cancel = ruleKeys.length > 0;
+  const confirmation = cancel
+    ? '取消「' + title + '」包含此种子的 ' + ruleKeys.length + ' 条追新规则？这会停止按这些规则追新，不会撤回已投递下载。'
+    : '追新：「' + title + '」\n站点：M-Team · 类别：' + category +
+    '\n筛选：' + (parseCandidateKeywords(filter).length ? filter.trim() : '不限') +
+    '\n当前匹配 ' + candidates.length + ' 个种子；启用自动追新时将投递未下载的候选。';
+  if (!window.confirm(confirmation)) return;
+
+  film.dataset.followUpBusy = '1';
+  button.disabled = true;
+  button.textContent = cancel ? '取消中…' : '保存中…';
+  try {
+    const base = '/api/discover/follow-ups';
+    const data = cancel
+      ? await postJSON(base + '/cancel', { ruleKeys })
+      : await postJSON(base, { site, category, title, imdbId: imdb, filter, candidates });
+    if (!data.ok) throw new Error(data.error || '操作失败');
+    if (cancel) {
+      for (const [key, keys] of followUpMembership) {
+        for (const ruleKey of ruleKeys) keys.delete(ruleKey);
+        if (!keys.size) followUpMembership.delete(key);
+      }
+      toast('已取消追新：「' + title + '」');
+    } else {
+      for (const candidate of candidates) {
+        const key = followUpRowKey(film.dataset, candidate.torrentId);
+        if (!followUpMembership.has(key)) followUpMembership.set(key, new Set());
+        followUpMembership.get(key).add(data.ruleKey);
+      }
+      toast('已保存追新：「' + title + '」，匹配 ' + data.matchedCount + ' 个种子');
+    }
+    document.querySelectorAll('.film').forEach(syncFollowUpButtons);
+    void refreshFollowUpMembership();
+  } catch (err) {
+    toast((cancel ? '取消追新失败：' : '追新保存失败：') + err.message);
+  } finally {
+    delete film.dataset.followUpBusy;
+    button.disabled = false;
+    syncFollowUpButtons(film);
+  }
 }
 
 // 单个候选下发：target='local' 走本机 qB，target='feral' 走 Feral 上的 Transmission。
@@ -612,6 +745,7 @@ async function runSearch(key) {
   }
 
   st.running = true;
+  void refreshFollowUpMembership();
   const gen = st.gen;   // 本轮搜索代号：切换类目会自增 gen，使本轮结果作废
   const runBtn = panel.querySelector('.run');
   runBtn.disabled = true;
@@ -648,8 +782,9 @@ async function runSearch(key) {
       const frag = document.createDocumentFragment();
       for (const f of data.results) {
         const tmp = document.createElement('div');
-        tmp.innerHTML = filmHTML(f, tvNameSearch);
+        tmp.innerHTML = filmHTML(f, tvNameSearch, { site: data.provider, category: data.category ?? source.category });
         const film = tmp.firstElementChild;
+        syncFollowUpButtons(film);
         sortCandidates(film, panel.querySelector('.sort').value === 'size');
         frag.appendChild(film);
       }
@@ -811,6 +946,12 @@ for (const t of TABS) {
   });
   panel.querySelector('.results').addEventListener('click', (e) => {
     if (e.target.closest('.candidate-filter')) return;
+    const followUp = e.target.closest('.follow-up');
+    if (followUp) {
+      closeDlMenus();
+      void toggleFollowUp(followUp);
+      return;
+    }
     const item = e.target.closest('.dl-item');
     if (item) {
       const split = item.closest('.split');
@@ -848,13 +989,69 @@ catsEl.addEventListener('click', (e) => {
   if (b) setCategory(b.dataset.cat);
 });
 
-// 左侧导航：切换选中项（当前仅「M-Team」一项，对应右侧影片发现模块）。
+function followUpWorkHTML(work) {
+  const candidateCount = new Set(work.rules.flatMap((rule) => rule.candidates.map((c) => c.torrentId))).size;
+  const site = work.site === 'mteam' ? 'M-Team' : work.site;
+  const rules = work.rules.map((rule) => {
+    const keywords = rule.keywords.length ? rule.keywords.join('，') : '不限';
+    const candidates = rule.candidates.map((c) => {
+      const badge = c.downloadTarget === 'feral'
+        ? ' <span class="badge done" title="已投递至 Feral，未必已下载完成">已推送下载</span>'
+        : (c.downloadTarget === 'other' ? ' <span class="meta">其他下载器已收录</span>' : '');
+      return '<li>' + esc(c.title) + ' <span class="meta">' + fmtGiB(Number(c.sizeBytes) / 1024 ** 3) +
+        '</span>' + badge + '</li>';
+    }).join('');
+    return '<div class="follow-up-rule"><strong>筛选：' + esc(keywords) + '</strong>' +
+      '<span class="meta">' + rule.candidates.length + ' 个种子</span>' +
+      (candidates ? '<ul>' + candidates + '</ul>' : '') + '</div>';
+  }).join('');
+  return '<details class="follow-up-work"><summary><strong>' + esc(work.title) + '</strong>' +
+    '<span class="meta">' + esc(site) + ' · ' + esc(work.category) + ' · ' +
+    work.rules.length + ' 条规则 · ' + candidateCount + ' 个种子</span></summary>' + rules + '</details>';
+}
+
+async function loadFollowUps() {
+  const reload = $('#follow-up-reload');
+  if (reload.disabled) return;
+  const status = $('#follow-up-status');
+  const list = $('#follow-up-list');
+  reload.disabled = true;
+  status.hidden = false;
+  status.textContent = '正在加载追新清单…';
+  list.replaceChildren();
+  try {
+    const res = await fetch('/api/discover/follow-ups');
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || '读取失败');
+    if (!data.works.length) {
+      status.textContent = '还没有追新的作品，可在 M-Team 种子列表点击「追新」。';
+      return;
+    }
+    list.innerHTML = data.works.map(followUpWorkHTML).join('');
+    status.hidden = true;
+  } catch (err) {
+    status.textContent = '追新清单加载失败：' + err.message;
+  } finally {
+    reload.disabled = false;
+  }
+}
+
 $('#nav').addEventListener('click', (e) => {
   const b = e.target.closest('.nav-item');
   if (!b) return;
-  document.querySelectorAll('.nav-item').forEach((n) => n.classList.toggle('active', n === b));
+  const followUp = b.dataset.key === 'follow-up';
+  document.querySelectorAll('.nav-item').forEach((n) => {
+    n.classList.toggle('active', n === b);
+    if (n === b) n.setAttribute('aria-current', 'page');
+    else n.removeAttribute('aria-current');
+  });
+  $('#mteam-view').hidden = followUp;
+  $('#follow-up-view').hidden = !followUp;
+  if (followUp) void loadFollowUps();
+  else void refreshFollowUpMembership();
 });
 
+$('#follow-up-reload').addEventListener('click', loadFollowUps);
 tabsEl.addEventListener('click', (e) => {
   const b = e.target.closest('.tab');
   if (b) activate(b.dataset.key);

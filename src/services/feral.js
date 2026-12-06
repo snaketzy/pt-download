@@ -1,4 +1,6 @@
 import { Client } from 'ssh2';
+import { posix as path } from 'node:path';
+import { promisify } from 'node:util';
 import { config } from '../config.js';
 import { parseTorrent } from '../lib/torrent.js';
 
@@ -110,5 +112,77 @@ export async function testConnection() {
     });
     conn.on('error', (cerr) => done(reject, cerr));
     conn.connect({ host, port, username: user, password, readyTimeout: 20000 });
+  });
+}
+
+export function missingFeralTaskIds(hashesById, { torrents, resume, watch }) {
+  const prefixes = new Set();
+  for (const [names, extension] of [[torrents, 'torrent'], [resume, 'resume']]) {
+    for (const name of names) {
+      if (!name.endsWith(`.${extension}`)) continue;
+      const hash = name.slice(0, -(extension.length + 1)).split('.').at(-1).toLowerCase();
+      if (!/^(?:[a-f0-9]{16}|[a-f0-9]{40})$/.test(hash)) {
+        throw new Error('Unrecognized Transmission task filename');
+      }
+      prefixes.add(hash);
+    }
+  }
+  const queued = new Set();
+  for (const name of watch) {
+    if (!name.endsWith('.torrent')) continue;
+    const id = name.slice(0, -'.torrent'.length);
+    if (!/^\d+$/.test(id)) throw new Error('Unidentified torrent waiting for import');
+    queued.add(id);
+  }
+  return new Set([...hashesById].filter(([id, hashes]) =>
+    !queued.has(id) && hashes.size > 0 && [...hashes].every((hash) =>
+      /^[a-f0-9]{40}$/.test(hash) && !prefixes.has(hash) && !prefixes.has(hash.slice(0, 16)),
+    ),
+  ).map(([id]) => id));
+}
+
+// Feral's managed Transmission instance persists its task state in this directory.
+export async function inspectMissingFeralTasks(hashesById) {
+  if (!hashesById.size) return new Set();
+  assertEnabled();
+  const { host, port, user, password, watchDir } = config.feral;
+  return new Promise((resolve, reject) => {
+    const conn = new Client();
+    let settled = false;
+    const timer = setTimeout(() => finish(new Error('Feral task inventory timed out')), 20_000);
+    function finish(err, value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.end();
+      if (err) reject(err);
+      else resolve(value);
+    }
+    conn.on('error', finish);
+    conn.on('close', () => finish(new Error('Feral task inventory connection closed')));
+    conn.on('ready', async () => {
+      try {
+        const sftp = await promisify(conn.sftp.bind(conn))();
+        const home = await promisify(sftp.realpath.bind(sftp))('.');
+        const stateDir = path.join(home, '.config/transmission-daemon');
+        const watchPath = path.join(home, watchDir);
+        const read = promisify(sftp.readFile.bind(sftp));
+        const settings = JSON.parse((await read(path.join(stateDir, 'settings.json'))).toString('utf8'));
+        if (settings['watch-dir-enabled'] !== true
+            || path.resolve(settings['watch-dir']) !== path.resolve(watchPath)) {
+          throw new Error('Transmission watch directory does not match the delivery directory');
+        }
+        const readdir = promisify(sftp.readdir.bind(sftp));
+        const names = async (dir) => (await readdir(dir)).map(({ filename }) => filename);
+        // Check the queue first; an item imported during inspection appears in at least one listing.
+        const watch = await names(watchPath);
+        const torrents = await names(path.join(stateDir, 'torrents'));
+        const resume = await names(path.join(stateDir, 'resume'));
+        finish(null, missingFeralTaskIds(hashesById, { torrents, resume, watch }));
+      } catch (err) {
+        finish(err);
+      }
+    });
+    conn.connect({ host, port, username: user, password, readyTimeout: 15_000 });
   });
 }

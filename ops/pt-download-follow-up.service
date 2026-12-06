@@ -1,0 +1,21 @@
+[Unit]
+Description=PT Download Feral follow-up worker
+Wants=network-online.target
+After=network-online.target mysqld.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pt-download-follow-up/current
+Environment=DOTENV_CONFIG_PATH=/opt/pt-download/.env
+Environment=FOLLOW_UP_AUTO_PUSH_ENABLED=true
+ExecStart=/usr/bin/node ops/follow-up-worker.mjs
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=60s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

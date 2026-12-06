@@ -33,6 +33,10 @@ export const config = {
   discover: {
     localDownloadEnabled: (process.env.LOCAL_DOWNLOAD_ENABLED ?? 'true') !== 'false',
   },
+  followUp: {
+    autoPushEnabled: process.env.FOLLOW_UP_AUTO_PUSH_ENABLED === 'true',
+    readOnly: process.env.FOLLOW_UP_READ_ONLY === 'true',
+  },
   mteam: {
     apiKey: process.env.MTEAM_API_KEY || '',
     apiBase: (process.env.MTEAM_API_BASE || 'https://api.m-team.cc/api').replace(/\/+$/, ''),

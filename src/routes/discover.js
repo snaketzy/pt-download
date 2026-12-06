@@ -2,16 +2,23 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { config } from '../config.js';
-import { searchBySource, downloadCandidate, listFacets, listPeople } from '../services/discover.js';
+import { CATEGORIES, searchBySource, downloadCandidate, listFacets, listPeople } from '../services/discover.js';
+import { cancelFollowUps, listFollowUps, prepareFollowUp, saveFollowUp } from '../repositories/followUps.js';
 
 const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../public/discover.html');
 
-// 把部署开关注入页面，供前端决定是否禁用「本地下载」按钮。
+// 把部署开关注入页面，供前端隐藏或禁用不可用的操作。
 const FLAGS = `<script>window.__PT_FLAGS__ = ${JSON.stringify({
   localDownloadEnabled: config.discover.localDownloadEnabled,
+  followUpReadOnly: config.followUp.readOnly,
 })};</script>`;
 
 export default async function discoverRoutes(app) {
+  async function requireFollowUpWrite(_req, reply) {
+    if (config.followUp.readOnly) {
+      return reply.code(403).send({ ok: false, error: '该站点的追新功能仅供查看' });
+    }
+  }
   // 搜索界面（深色单页，无外部依赖）
   app.get('/discover', async (_req, reply) => {
     try {
@@ -61,6 +68,51 @@ export default async function discoverRoutes(app) {
       });
     } catch (err) {
       return reply.code(502).send({ ok: false, error: err.message });
+    }
+  });
+
+  app.get('/api/discover/follow-ups', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    try {
+      return { ok: true, works: await listFollowUps({ includeDownloadTargets: req.query?.membership !== '1' }) };
+    } catch (err) {
+      req.log.error({ err }, '读取追新失败');
+      const error = err.code === 'ER_NO_SUCH_TABLE' ? '追新数据库尚未初始化' : '读取追新失败，请稍后重试';
+      return reply.code(503).send({ ok: false, error });
+    }
+  });
+
+  app.post('/api/discover/follow-ups', { preHandler: requireFollowUpWrite }, async (req, reply) => {
+    const input = req.body ?? {};
+    if (input.site !== 'mteam' || !CATEGORIES.includes(input.category)) {
+      return reply.code(400).send({ ok: false, error: '站点或类别无效' });
+    }
+    let rule;
+    try {
+      rule = prepareFollowUp(input);
+    } catch (err) {
+      return reply.code(400).send({ ok: false, error: err.message });
+    }
+    try {
+      return { ok: true, ...(await saveFollowUp(rule)) };
+    } catch (err) {
+      req.log.error({ err }, '保存追新失败');
+      const error = err.code === 'ER_NO_SUCH_TABLE' ? '追新数据库尚未初始化' : '保存追新失败，请稍后重试';
+      return reply.code(503).send({ ok: false, error });
+    }
+  });
+
+  app.post('/api/discover/follow-ups/cancel', { preHandler: requireFollowUpWrite }, async (req, reply) => {
+    const { ruleKeys } = req.body ?? {};
+    if (!Array.isArray(ruleKeys) || !ruleKeys.length || ruleKeys.length > 100 ||
+        !ruleKeys.every((key) => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key))) {
+      return reply.code(400).send({ ok: false, error: '追新规则编号无效' });
+    }
+    try {
+      return { ok: true, cancelledCount: await cancelFollowUps([...new Set(ruleKeys)]) };
+    } catch (err) {
+      req.log.error({ err }, '取消追新失败');
+      return reply.code(503).send({ ok: false, error: '取消追新失败，请稍后重试' });
     }
   });
 

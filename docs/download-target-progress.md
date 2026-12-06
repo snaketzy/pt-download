@@ -40,11 +40,13 @@
   - **看门狗更正**：Feral **有**自动重启机制（非「无 supervisor」）。由 Feral 面板侧 root 组件负责（`feral-cmd-slot.service` / `/root/feral/netns-user.sh`），周期性检查「software not running 就拉起」，间隔约数分钟（本次 SIGKILL 后约 4 分钟自动恢复），**非秒级**。`~/action.log` 记录每次检查到的 not running。
   - **netns 拓扑更正**：jerry 的 transmission/nginx/php-fpm 跑在**独立 netns `user.2298`（net:[4026534349]）**；先前「9091 被其他 uid 抢占导致 502」判断作废（抢占者在宿主 netns，与 jerry 无关）。502 真因是 daemon 间歇性重启循环。Transmission RPC 正确端口即 9091。
   - 验证：新 daemon（pid 3342320）于 17:30:07 启动并回写 settings.json（值保持 `true`，证明已加载新配置）；netns 内 9091 LISTEN；公网 `…/jerry/transmission/web/` 与 `/jerry/transmission/rpc` 均 HTTP 401（服务在线，无 502）。
-  - 待办：端到端实测（真丢一个种子进 `watch/`，确认自动加载并在下完后被搬到 `downloaded/`）。
+  - 该搬运规则已于 2026-12-06 停用，旧端到端实测不再适用。
 - 取消全局判重、允许强制重推（2026-11-30）：问题——已下载过的候选点「Feral · Transmission」主按钮显示「已存在」、无法再推。根因——`discover.downloadCandidate()` 内 `getDownloadByTorrentId(torrentId)` 命中即 `return { duplicate: true }`，该 SQL **只按 `torrent_id` 过滤、不带 downloader**，故同一 M-Team 种子全站只认一次（推过本地就不能再推 Feral，反之亦然）。按用户裁决「**允许强制重推**」落地三处改动：①`src/services/discover.js` 删除判重 block（13 行）+ 去 import `getDownloadByTorrentId` + 函数头补「不判重」注释；②`src/repositories/downloads.js` 删除失效函数 `getDownloadByTorrentId`；③`public/discover.html` 去掉 `data.duplicate ? '已存在' : …` 分支，恒显示 `已添加·<目标>`。「已下载」徽章保留（仍按 `listDownloadedTorrentIds` 精确匹配 `torrent_id`，能看出推过）。
   - 验证：`/discover` 页面 `data.duplicate` / `已存在` 计数均为 0；`src/` 内已无 `getDownloadByTorrentId` 引用。
   - 语义风险（需知悉）：对**同一目标**强制重推时，`feral.deliverFromUrl()` 用同名 `${torrentId}.torrent` 覆盖写入 watch 目录，而 Transmission 按 infohash 去重 → 可能不产生新任务（仅 `upsertDownload` 更新行）。UI 不再显示「已存在」，但同目标重推的实际效果可能是 no-op，换目标（本地↔Feral）则正常投递。另 `upsertDownload` 以 hash 唯一 + `ON DUPLICATE KEY UPDATE`，Feral 与 qB 若同 infohash 会命中同一行、`downloader` 被覆盖为最后一次的目标。
   - 运行时坑：`node --watch` 改动源码触发重启时，`Waiting for graceful termination...` 会等在途请求结束；`/api/discover/search` 因 M-Team 限流单次可达 280–315 秒 → 期间 3000 端口完全不监听（curl 返回 `000`）。非崩溃，等请求结束即自动恢复。
+
+- 停用完成搬运（2026-12-06）：按用户要求，在 Feral 正常停止 Transmission 后，将 `script-torrent-done-enabled` 设为 `false`、脚本路径清空并删除 `on-done.sh`。配置备份为 `~/.config/transmission-daemon/settings.before-disable-done.4_p3sdqn`；保留历史日志。将 `downloaded/` 的 3,576 个文件按原相对路径无覆盖搬回 `data/`（`.part` 原样保留），确认 `downloaded/` 为空。今后下载完成不会由此钩子自动搬运。
 
 ## 环境 / 运维 / 端口（已迁出）
 - 端口拆分（后端 6178 / 前端 5178）、启动流程、本机 Clash 代理与远程依赖连通性约定、mdo 502 故障记录：

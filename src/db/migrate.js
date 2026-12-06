@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool } from './pool.js';
+import { sharedEnabled, sharedPool } from './shared.js';
 import { config } from '../config.js';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -62,6 +63,15 @@ async function ensureIndexes() {
 }
 
 async function main() {
+  if (process.argv.includes('--archive-policy-only')) {
+    await ensureArchivePolicy();
+    return;
+  }
+  if (process.argv.includes('--follow-up-only')) {
+    await ensureFollowUpTables();
+    await ensureArchivePolicy();
+    return;
+  }
   const sql = fs.readFileSync(path.join(dir, 'schema.sql'), 'utf8');
   const statements = sql
     .split(';')
@@ -73,11 +83,39 @@ async function main() {
   }
   const added = await ensureColumns();
   const addedIdx = await ensureIndexes();
+  await ensureFollowUpTables();
+  await ensureArchivePolicy();
   console.log(`[migrate] applied ${statements.length} statement(s), ensured ${added} column(s), ${addedIdx} index(es)`);
 }
 
+async function ensureArchivePolicy() {
+  const sql = fs.readFileSync(path.join(dir, 'follow-up-archive-policy.sql'), 'utf8');
+  for (const statement of sql.split(';').map((s) => s.trim()).filter(Boolean)) {
+    await pool.query(statement);
+  }
+  console.log('[migrate] ensured follow-up archive naming policy (primary database)');
+}
+
+async function ensureFollowUpTables() {
+  const useShared = sharedEnabled();
+  const db = useShared ? sharedPool : pool;
+  const sql = fs.readFileSync(path.join(dir, 'follow-up.sql'), 'utf8');
+  for (const statement of sql.split(';').map((s) => s.trim()).filter(Boolean)) {
+    await db.query(statement);
+  }
+  const [columns] = await db.query("SHOW COLUMNS FROM follow_up_rules LIKE 'cancelled_at'");
+  if (!columns.length) {
+    try {
+      await db.query('ALTER TABLE follow_up_rules ADD COLUMN cancelled_at DATETIME DEFAULT NULL');
+    } catch (err) {
+      if (err.code !== 'ER_DUP_FIELDNAME') throw err;
+    }
+  }
+  console.log(`[migrate] ensured follow-up tables (${useShared ? 'shared' : 'local'})`);
+}
+
 main()
-  .then(() => pool.end())
+  .finally(() => Promise.all([pool.end(), sharedPool?.end()]))
   .catch((err) => {
     console.error('[migrate] failed:', err.message);
     process.exit(1);

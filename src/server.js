@@ -11,8 +11,10 @@ import downloadsRoutes from './routes/downloads.js';
 import seedRoutes from './routes/seed.js';
 import discoverRoutes from './routes/discover.js';
 import { startScheduler, stopScheduler } from './scheduler.js';
+import { startFollowUpScheduler } from './services/followUps.js';
 
 const app = Fastify({ logger: { level: config.server.logLevel } });
+let stopFollowUps = async () => {};
 
 app.register(sitesRoutes);
 app.register(rulesRoutes);
@@ -69,6 +71,7 @@ app
   .then((addr) => {
     app.log.info(`pt-download listening on ${addr}`);
     startScheduler();
+    stopFollowUps = startFollowUpScheduler(app.log);
   })
   .catch((err) => {
     app.log.error(err);
@@ -78,6 +81,7 @@ app
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, async () => {
     stopScheduler();
+    await stopFollowUps();
     await app.close().catch(() => {});
     await pool.end().catch(() => {});
     await mdoPool.end().catch(() => {});
