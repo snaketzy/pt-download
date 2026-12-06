@@ -4,7 +4,7 @@ import { upsertDownload, listDownloadedTorrentIds } from '../repositories/downlo
 import * as qb from './qbittorrent.js';
 import * as feral from './feral.js';
 
-// 「搜索 + 预览」：从 mdo 库取片单逐条反查，或按电视片名直接查询 M-Team。
+// 「搜索 + 预览」：从 mdo 库取片单逐条反查，或按关键词直接查询 M-Team。
 // 搜索只读不下发；点到具体候选时，走 downloadCandidate 单条下发（需用户显式点击）。
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -451,8 +451,8 @@ async function searchOneTitle(gate, t, opts) {
   return { candidates: [], matchedVia: 'imdb' };
 }
 
-async function searchTvName(gate, keyword, opts) {
-  const { candidates } = await collectCandidates(gate, { keyword, categories: MTEAM_TV_CATEGORIES }, opts);
+async function searchTorrentKeyword(gate, query, opts) {
+  const { candidates } = await collectCandidates(gate, query, opts);
   return { candidates, matchedVia: 'direct-keyword' };
 }
 
@@ -462,7 +462,7 @@ export async function searchFollowUpCandidates(work) {
   const opts = { perTitle: 100, maxPages: 3, minSeeders: 0 };
   let result;
   if (work.category === '电视' && !work.imdbId) {
-    result = await searchTvName(gate, work.title, opts);
+    result = await searchTorrentKeyword(gate, { keyword: work.title, categories: MTEAM_TV_CATEGORIES }, opts);
   } else if (work.imdbId) {
     const query = { imdb: work.imdbId };
     if (work.category === '电视') query.categories = MTEAM_TV_CATEGORIES;
@@ -486,12 +486,15 @@ export async function searchBySource({
   concurrency = 1,
 } = {}) {
   const sourceType = source.type ?? 'award';
-  const category = normalizeCategory(source.category);
+  const sitewideSearch = sourceType === 'torrent-keyword';
+  const category = sitewideSearch ? null : normalizeCategory(source.category);
   const tvNameSearch = sourceType === 'name' && category === '电视';
-  const keyword = tvNameSearch ? String(source.name ?? '').trim() : null;
+  const directSearch = sitewideSearch || tvNameSearch;
+  const keyword = String((sitewideSearch ? source.keyword : source.name) ?? '').trim();
+  if (sitewideSearch && !keyword) throw new Error('请输入种子关键词');
   if (tvNameSearch && !keyword) throw new Error('请输入片名关键词');
 
-  const all = tvNameSearch
+  const all = directSearch
     ? [{ imdb: null, chineseTitle: keyword, englishTitle: null, releaseYear: null, rawFilename: null }]
     : await listTitlesBySource(source);
   const batch = all.slice(offset, limit == null ? all.length : offset + Number(limit));
@@ -509,15 +512,15 @@ export async function searchBySource({
 
     try {
       const opts = { perTitle, maxPages, minSeeders };
-      const { candidates, matchedVia } = tvNameSearch
-        ? await searchTvName(gate, keyword, opts)
+      const { candidates, matchedVia } = directSearch
+        ? await searchTorrentKeyword(gate, tvNameSearch ? { keyword, categories: MTEAM_TV_CATEGORIES } : { keyword }, opts)
         : await searchOneTitle(gate, t, opts);
       return { ...base, found: candidates.length > 0, candidateCount: candidates.length, candidates, matchedVia };
     } catch (err) {
       return { ...base, found: false, candidateCount: 0, candidates: [], error: err.message };
     }
   });
-  const results = tvNameSearch ? groups.filter((r) => r.found || r.error) : groups;
+  const results = directSearch ? groups.filter((r) => r.found || r.error) : groups;
 
   // 标注「已下载」：只按 torrent_id（M-Team 种子 id）精确匹配，粒度是「种子」而非「影片」——
   // 不用 imdb_id 兜底，避免某影片下过任意一个种就把它的所有候选都误标「已下载」（本地/Feral 都算）。
@@ -541,7 +544,7 @@ export async function searchBySource({
     category,
     award: sourceType === 'award' ? source.award ?? '奥斯卡' : null,
     status: sourceType === 'award' ? source.status ?? '获奖' : null,
-    total: tvNameSearch && batch.length > 0 ? results.length : all.length,
+    total: directSearch && batch.length > 0 ? results.length : all.length,
     offset,
     count: results.length,
     interval: gate.interval,

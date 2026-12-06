@@ -42,9 +42,9 @@
   .follow-up-work .meta{margin-left:8px;color:var(--muted);font-size:12px}
   .follow-up-rule{padding:10px 16px;border-top:1px solid var(--line);overflow-wrap:anywhere}
   .follow-up-rule ul{margin:6px 0;padding-left:20px}
-  .tabs{flex:0 0 auto;display:flex;gap:2px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .tabs{flex:0 0 auto;display:flex;gap:2px;padding:0 24px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto}
   .tab{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;
-    padding:12px 18px;font-size:13px;font-weight:600;cursor:pointer}
+    padding:12px 18px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
   .tab:hover{color:var(--fg);filter:none}
   .tab.active{color:var(--fg);border-bottom-color:var(--accent)}
   /* 父级类目条：胶囊按钮，与子 Tab 的下划线样式区分 */
@@ -220,9 +220,11 @@ const state = {};         // key → { acc, running, gen }
 const CATEGORIES = ['电影', '电视', '纪录片', '动漫', '体育'];
 let activeCategory = '电影';
 const isTvName = (key) => key === 'name' && activeCategory === '电视';
+const SITEWIDE_TAB = 'torrent-keyword';
+const isDirectSearch = (key) => key === SITEWIDE_TAB || isTvName(key);
 const namePlaceholder = '中英文片名模糊匹配，如 阿甘 / Forrest';
 
-// 5 个 Tab 定义（过滤区 HTML 随 Tab 变化）。
+// Tab 定义（过滤区 HTML 随 Tab 变化）。
 const TABS = [
   { key: 'award', label: '按奖项' },
   { key: 'director', label: '按导演' },
@@ -230,6 +232,7 @@ const TABS = [
   { key: 'year', label: '按年份' },
   { key: 'rating', label: '按评分' },
   { key: 'name', label: '按名称' },
+  { key: SITEWIDE_TAB, label: '搜全站种子关键词' },
 ];
 
 const filterHTML = {
@@ -256,13 +259,17 @@ const filterHTML = {
   name:
     '<div class="field"><label>片名</label>' +
     '<input class="f-name" placeholder="' + namePlaceholder + '" autocomplete="off" spellcheck="false"></div>',
+  [SITEWIDE_TAB]:
+    '<div class="field"><label>种子关键词</label>' +
+    '<input class="f-keyword" placeholder="如 电影频道（不限类目）" autocomplete="off" spellcheck="false"></div>',
 };
 
 function panelHTML(tab) {
   return (
     '<section class="tabpanel" data-key="' + tab.key + '">' +
     '<div class="toolbar">' + filterHTML[tab.key] +
-    '<div class="field"><label>每片条数</label><input class="f-perTitle" type="number" value="50" min="1" max="100"></div>' +
+    '<div class="field"><label>' + (tab.key === SITEWIDE_TAB ? '每页条数' : '每片条数') +
+    '</label><input class="f-perTitle" type="number" value="50" min="1" max="100"></div>' +
     '<div class="field"><label>最多页数</label><input class="f-maxPages" type="number" value="3" min="1" max="20"></div>' +
     '<div class="field"><label>最小做种</label><input class="f-minSeeders" type="number" value="1" min="0"></div>' +
     '<button class="run">开始搜索</button>' +
@@ -291,6 +298,10 @@ const moduleSubtitle = $('.module-bar .sub');
 const defaultSubtitle = moduleSubtitle.textContent;
 
 function updateSubtitle() {
+  if (activeKey === SITEWIDE_TAB) {
+    moduleSubtitle.textContent = '直接搜索 M-Team 全站种子，不受当前类目限制';
+    return;
+  }
   moduleSubtitle.textContent = isTvName(activeKey)
     ? '输入中英文剧名，直接搜索 M-Team 电视资源'
     : defaultSubtitle;
@@ -379,7 +390,7 @@ function badges(c) {
   return out.join('');
 }
 
-function candidateHTML(c, f) {
+function candidateHTML(c, f, allowFollowUp) {
   const poster = c.poster ? '<img loading="lazy" src="' + esc(c.poster) + '" alt="">' : '<img alt="">';
   const seedsCls = c.seeders <= 2 ? 'seeds low' : 'seeds';
   const dataAttrs =
@@ -399,7 +410,7 @@ function candidateHTML(c, f) {
     '<div class="dl-menu" hidden>' +
     '<button class="dl-item" data-target="local"' + localOff + '>本地 · qBittorrent' + (LOCAL_DL_ENABLED ? '' : '（不可用）') + '</button>' +
     '<button class="dl-item" data-target="feral">Feral · Transmission</button>' +
-    '</div></div>' + (FOLLOW_UP_READ_ONLY ? '' : '<button class="follow-up" title="按当前片名和筛选条件追新">追新</button>') + '</div>';
+    '</div></div>' + (!allowFollowUp || FOLLOW_UP_READ_ONLY ? '' : '<button class="follow-up" title="按当前片名和筛选条件追新">追新</button>') + '</div>';
   // 已下载标记紧跟在种子（影片）名称之后，便于一眼看出该种子是否已下载过。
   const doneTag = c.downloaded ? ' <span class="badge done">已下载</span>' : '';
   return '<div class="cand" data-seeds="' + (c.seeders || 0) + '">' + poster +
@@ -411,11 +422,13 @@ function candidateHTML(c, f) {
 }
 
 // 标题：英文名在上（主）、中文名在下（小一号）；无英文名时退回中文/IMDb，无中文名只显英文。
-function filmHTML(f, tvNameSearch, { site, category }) {
+function filmHTML(f, { site, category }) {
+  const sitewideSearch = f.sourceType === SITEWIDE_TAB;
+  const directSearch = sitewideSearch || f.matchedVia === 'direct-keyword' || (f.sourceType === 'name' && category === '电视');
   const cands = (f.candidates || []).slice().sort((a, b) => b.seeders - a.seeders);
   const primary = f.englishTitle || f.chineseTitle || f.imdb;
   const secondary = f.chineseTitle && f.chineseTitle !== primary ? f.chineseTitle : '';
-  const meta = tvNameSearch ? 'M-Team 电视直搜' : [f.releaseYear || '—', f.imdb].join(' · ');
+  const meta = sitewideSearch ? 'M-Team 全站直搜' : directSearch ? 'M-Team 电视直搜' : [f.releaseYear || '—', f.imdb].join(' · ');
   const via = f.matchedVia === 'keyword' ? '<span class="badge cn" style="margin-right:6px">关键词兜底</span>' : '';
   const cnt = f.error
     ? '<span style="color:var(--err)">错误</span>'
@@ -424,15 +437,15 @@ function filmHTML(f, tvNameSearch, { site, category }) {
     ? '<label class="candidate-filter">筛选 <input type="search" maxlength="512" placeholder="关键词用逗号分隔" title="支持中英文逗号，所有关键词都须命中种子标题" autocomplete="off" spellcheck="false"></label>'
     : '';
   // 影片级标记：该影片只要有任一种子已下载，就在影片名后显示「已下载」。
-  const doneFilm = cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
-  const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '') + (tvNameSearch ? ' open' : '');
+  const doneFilm = !sitewideSearch && cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
+  const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '') + (directSearch ? ' open' : '');
   // 直搜的组标题是关键词，不是片名；不传组元数据，让下载记录回退到候选标题。
   const candidateGroup = f.matchedVia === 'direct-keyword' ? null : f;
   const body = f.error
     ? '<div class="errmsg">⚠︎ ' + esc(f.error) + '</div>'
     : (cands.length
         ? '<div class="empty filter-empty" style="padding:20px 0" hidden>没有符合筛选条件的种子</div>' +
-          cands.map((c) => candidateHTML(c, candidateGroup)).join('')
+          cands.map((c) => candidateHTML(c, candidateGroup, !sitewideSearch)).join('')
         : '<div class="empty" style="padding:20px 0">站内暂无候选</div>');
   return '<article class="' + cls + '" data-count="' + f.candidateCount + '" data-year="' + (f.releaseYear || 0) + '"' +
     ' data-site="' + esc(site) + '" data-category="' + esc(category) + '" data-title="' + esc(primary) + '"' +
@@ -495,7 +508,7 @@ function applySort(panel) {
   const onlyFound = panel.querySelector('.onlyFound').checked;
   const box = panel.querySelector('.results');
   const kids = [...box.children].filter((n) => n.classList.contains('film'));
-  const tvNameSearch = isTvName(panel.dataset.key);
+  const directSearch = isDirectSearch(panel.dataset.key);
   if (!kids.length) return;
   if (mode !== 'size') {
     kids.sort((a, b) => {
@@ -507,7 +520,7 @@ function applySort(panel) {
   const frag = document.createDocumentFragment();
   for (const k of kids) {
     sortCandidates(k, mode === 'size');
-    const showError = tvNameSearch && k.classList.contains('err');
+    const showError = directSearch && k.classList.contains('err');
     k.style.display = (onlyFound && k.dataset.found === '0' && !showError) ? 'none' : '';
     frag.appendChild(k);
   }
@@ -718,6 +731,9 @@ function buildSource(panel, key) {
   if (key === 'name') {
     return { type: 'name', category, name: panel.querySelector('.f-name').value.trim() };
   }
+  if (key === SITEWIDE_TAB) {
+    return { type: SITEWIDE_TAB, keyword: panel.querySelector('.f-keyword').value.trim() };
+  }
   return {
     type: 'rating',
     category,
@@ -734,13 +750,17 @@ async function runSearch(key) {
   if (st.running) return;
 
   const source = buildSource(panel, key);
-  const tvNameSearch = isTvName(key);
+  const directSearch = isDirectSearch(key);
   if ((key === 'director' || key === 'actor') && !source.person) {
     toast('请先输入' + (key === 'director' ? '导演' : '演员') + '姓名');
     return;
   }
   if (key === 'name' && !source.name) {
-    toast(tvNameSearch ? '请先输入剧名关键词' : '请先输入片名关键词');
+    toast(isTvName(key) ? '请先输入剧名关键词' : '请先输入片名关键词');
+    return;
+  }
+  if (key === SITEWIDE_TAB && !source.keyword) {
+    toast('请先输入种子关键词');
     return;
   }
 
@@ -757,7 +777,7 @@ async function runSearch(key) {
   box.scrollTop = 0;
   panel.querySelector('.progress').classList.add('on');
   panel.querySelector('.barFill').style.width = '0';
-  if (tvNameSearch) {
+  if (directSearch) {
     panel.querySelector('.pTxt').textContent = '正在搜索 M-Team…';
     panel.querySelector('.expandAll').textContent = '全部展开';
   }
@@ -782,7 +802,7 @@ async function runSearch(key) {
       const frag = document.createDocumentFragment();
       for (const f of data.results) {
         const tmp = document.createElement('div');
-        tmp.innerHTML = filmHTML(f, tvNameSearch, { site: data.provider, category: data.category ?? source.category });
+        tmp.innerHTML = filmHTML(f, { site: data.provider, category: data.category ?? source.category ?? '' });
         const film = tmp.firstElementChild;
         syncFollowUpButtons(film);
         sortCandidates(film, panel.querySelector('.sort').value === 'size');
@@ -790,14 +810,14 @@ async function runSearch(key) {
       }
       box.appendChild(frag);
       offset += data.count;
-      if (!tvNameSearch) {
+      if (!directSearch) {
         renderStats(panel, st.acc);
         panel.querySelector('.barFill').style.width = Math.min(100, (offset / (total || 1)) * 100).toFixed(1) + '%';
         panel.querySelector('.pTxt').textContent = '已搜 ' + offset + ' / ' + total + ' 部 · 限流自适应间隔 ' + (data.interval ?? '-') + 'ms';
       }
       if (data.count === 0 || offset >= total) break;
     }
-    if (tvNameSearch) {
+    if (directSearch) {
       const failed = st.acc.some((r) => r.error);
       const count = st.acc.reduce((sum, r) => sum + r.candidateCount, 0);
       panel.querySelector('.barFill').style.width = '100%';
@@ -816,7 +836,7 @@ async function runSearch(key) {
     applySort(panel);
     if (!box.querySelector('.film')) box.innerHTML = '<div class="empty">共 0 部符合条件的影片</div>';
   } catch (err) {
-    if (tvNameSearch && gen !== st.gen) return;
+    if (gen !== st.gen) return;
     panel.querySelector('.pTxt').innerHTML = '<span style="color:var(--err)">失败：' + esc(err.message) + '</span>';
     if (!st.acc.length) box.innerHTML = '<div class="empty">搜索失败</div>';
   } finally {
@@ -886,6 +906,7 @@ function setupAutocomplete(input, list, role) {
 
 // 空结果占位：非「电影」类目索引数据未接入时给出说明。
 function emptyPlaceholder(key) {
+  if (key === SITEWIDE_TAB) return '输入关键词后点击「开始搜索」，直接查询 M-Team 全站种子';
   if (isTvName(key)) return '输入中英文剧名后点击「开始搜索」，直接查询 M-Team';
   return activeCategory === '电影'
     ? '填写条件后点击「开始搜索」'
@@ -914,13 +935,15 @@ function resetPanel(key) {
   }
 }
 
-// 切换父级类目：数据域变化，作废并清空各 Tab 的缓存结果。
+// 切换父级类目：只清空受类目影响的搜索结果。
 function setCategory(cat) {
   if (cat === activeCategory) return;
   activeCategory = cat;
   renderCats();
   updateSubtitle();
-  for (const key of Object.keys(panels)) resetPanel(key);
+  for (const key of Object.keys(panels)) {
+    if (key !== SITEWIDE_TAB) resetPanel(key);
+  }
 }
 
 // —— Tab 切换：各自保留条件与结果，结果区回到顶部 ——
