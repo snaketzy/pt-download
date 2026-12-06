@@ -390,6 +390,8 @@ function badges(c) {
   return out.join('');
 }
 
+const downloadedBadge = ' <span class="badge done" title="已添加到下载器，不代表下载完成">已下载</span>';
+
 function candidateHTML(c, f, allowFollowUp) {
   const poster = c.poster ? '<img loading="lazy" src="' + esc(c.poster) + '" alt="">' : '<img alt="">';
   const seedsCls = c.seeders <= 2 ? 'seeds low' : 'seeds';
@@ -412,7 +414,7 @@ function candidateHTML(c, f, allowFollowUp) {
     '<button class="dl-item" data-target="feral">Feral · Transmission</button>' +
     '</div></div>' + (!allowFollowUp || FOLLOW_UP_READ_ONLY ? '' : '<button class="follow-up" title="按当前片名和筛选条件追新">追新</button>') + '</div>';
   // 已下载标记紧跟在种子（影片）名称之后，便于一眼看出该种子是否已下载过。
-  const doneTag = c.downloaded ? ' <span class="badge done">已下载</span>' : '';
+  const doneTag = c.downloaded ? downloadedBadge : '';
   return '<div class="cand" data-seeds="' + (c.seeders || 0) + '">' + poster +
     '<div><div class="t">' + esc(c.title) + doneTag + '</div><div class="b">' + badges(c) + '</div></div>' +
     '<div class="r"><div class="size">' + fmtGiB(c.sizeGiB) + '</div>' +
@@ -437,7 +439,7 @@ function filmHTML(f, { site, category }) {
     ? '<label class="candidate-filter">筛选 <input type="search" maxlength="512" placeholder="关键词用逗号分隔" title="支持中英文逗号，所有关键词都须命中种子标题" autocomplete="off" spellcheck="false"></label>'
     : '';
   // 影片级标记：该影片只要有任一种子已下载，就在影片名后显示「已下载」。
-  const doneFilm = !sitewideSearch && cands.some((c) => c.downloaded) ? ' <span class="badge done">已下载</span>' : '';
+  const doneFilm = !sitewideSearch && cands.some((c) => c.downloaded) ? downloadedBadge : '';
   const cls = 'film' + (f.candidateCount ? '' : ' none') + (f.error ? ' err' : '') + (directSearch ? ' open' : '');
   // 直搜的组标题是关键词，不是片名；不传组元数据，让下载记录回退到候选标题。
   const candidateGroup = f.matchedVia === 'direct-keyword' ? null : f;
@@ -656,6 +658,20 @@ async function toggleFollowUp(button) {
   }
 }
 
+function markTorrentDownloaded(torrentId) {
+  if (!torrentId) return;
+  const markTitle = (title) => {
+    if (title && !title.querySelector('.badge.done')) title.insertAdjacentHTML('beforeend', downloadedBadge);
+  };
+  for (const split of mainEl.querySelectorAll('.cand .split[data-tid]')) {
+    if (split.dataset.tid !== torrentId) continue;
+    markTitle(split.closest('.cand').querySelector('.t'));
+    if (split.closest('.tabpanel').dataset.key !== SITEWIDE_TAB) {
+      markTitle(split.closest('.film').querySelector('.fname'));
+    }
+  }
+}
+
 // 单个候选下发：target='local' 走本机 qB，target='feral' 走 Feral 上的 Transmission。
 async function downloadOne(split, target) {
   if (!split || split.dataset.busy) return;
@@ -676,6 +692,7 @@ async function downloadOne(split, target) {
       movieTitle: split.dataset.movie || null,
     });
     if (!data.ok) throw new Error(data.error || '下发失败');
+    markTorrentDownloaded(split.dataset.tid);
     const where = data.downloader === 'feral' ? 'Feral' : '本地';
     primary.textContent = '已添加·' + where;
     primary.classList.add('done');
