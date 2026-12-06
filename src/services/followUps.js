@@ -4,6 +4,7 @@ import {
 } from '../repositories/followUps.js';
 import { downloadCandidate, searchFollowUpCandidates } from './discover.js';
 import { inspectMissingFeralTasks } from './feral.js';
+import { listVerifiedArchiveIds } from '../repositories/followUpArchiveReceipts.js';
 
 const RETRY_MS = 10 * 60_000;
 
@@ -22,6 +23,7 @@ export function createFollowUpRunner({
   list = listFollowUps, search = searchFollowUpCandidates, save = saveFollowUp,
   getTargets = followUpDownloadTargets, dispatch = downloadCandidate,
   getFeralHashes = followUpFeralHashes, inspectMissing = inspectMissingFeralTasks,
+  getVerifiedArchiveIds = listVerifiedArchiveIds,
   lock = withFollowUpLock, isActive = isFollowUpActive, logger = console, now = Date.now,
 } = {}) {
   const retryAfter = new Map();
@@ -61,6 +63,8 @@ export function createFollowUpRunner({
         }
       }
     }
+    const archived = await getVerifiedArchiveIds([...pending.keys()]);
+    for (const id of archived) pending.delete(id);
     const targets = await getTargets([...pending.keys()]);
     for (const id of retryAfter.keys()) {
       if (!pending.has(id) || targets.get(id) === 'other' || retryAfter.get(id) <= now()) retryAfter.delete(id);
@@ -82,6 +86,7 @@ export function createFollowUpRunner({
       if (retryAfter.has(id) || (targets.has(id) && !(targets.get(id) === 'feral' && missing.has(id)))) continue;
       try {
         if (!(await isActive(work.site, id)) || stopping()) continue;
+        if ((await getVerifiedArchiveIds([id])).has(id) || stopping()) continue;
         const result = await dispatch({
           ...candidate, target: 'feral', category: work.category, imdbId: work.imdbId, movieTitle: work.title,
         });

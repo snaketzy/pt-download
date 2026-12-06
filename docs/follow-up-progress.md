@@ -58,8 +58,18 @@
 | 4. 定时任务同步核对 | Trae 定时任务、Vultr 投递 worker、国内归档节点 | 已核对；现有任务不生成归档路径，待归档上线接入 |
 | 4. 单集归档试跑（保留源文件） | 《古乐风华录》第 8 集 | 123 盘和 COS 已核验，片头和中段 `206` |
 | 4. COS 中转测速 | 同一原片 256 MiB 片段，隔离对象和测速目录 | 已完成；链路可用，现有香港 COS 中转慢于直传 |
+| 4. 归档核验台账 | `src/db/follow-up-archive-receipts.sql` | 已实现 |
+| 4. 台账迁移入口 | `src/db/migrate.js` | Vultr 主库已迁移 |
+| 4. 台账读写 | `src/repositories/followUpArchiveReceipts.js` | 生产已写入并回读 21 个种子、45 个文件 |
+| 4. 补推过滤 | `src/services/followUps.js` | Vultr 独立服务已上线；验证 21 条归档记录全部跳过 |
+| 4. 完成状态识别 | `src/services/transmissionArchive.js` | 本地测试通过；生产 RPC 凭据待配置（SFTP 凭据返回 401） |
+| 4. 归档单轮执行 | `src/services/followUpArchiveRunner.js` | 已实现，依赖生产适配器，强制关闭删除 |
+| 4. 补推回归适配 | `scripts/test-follow-up-redelivery.js` | 6 项通过 |
+| 4. 回归测试 | `scripts/test-follow-up-archive-integration.js` | 4 项通过 |
+| 4. 发现页手动下载限制 | `src/routes/discover.js` | 隔离 MySQL + Fastify 确认追新种子拒绝本地投递；未发布 |
 | 4. 清理门槛验证 | `scripts/test-follow-up-archive.js` | 7 项本地测试通过 |
 | 4. 归档上线及 Feral 清理 | 123 盘原文件与 COS STRM 都核验成功后，才删除对应 Feral 源文件 | 未启用 |
+| 4. 现有完成种子手动归档 | 按追新表与 Feral infohash 交集核对 | 21 种双端核验完成；未清理 Feral |
 | 影片全生命周期管理 | 追新投递与归档不等同于影片全生命周期管理 | 尚未实现 |
 
 ## 已定约定
@@ -75,6 +85,7 @@
 - 4B：已收录的种子行显示「取消追新」，确认后停用覆盖该种子的规则，不删除历史或撤回下载；再次添加同一规则可恢复追新。
 - 用户明确授权启用 4A；由 Vultr 单独运行投递任务，本机开关保持关闭，不发布公网追新写入入口。
 - 用户要求自动投递支持反复投递。保留历史记录；只有已投递到 Feral 的任务确实不在客户端或接收队列中时才允许自动补推，检查失败或历史哈希不明时保守跳过。仍在客户端的任务（含暂停或完成）及其他下载器的历史记录不触发补推。
+- 用户确认仅上线 Vultr 独立投递服务的归档台账和免补推逻辑；不发布公网 Web，不启用常驻自动清理。后续仅清理本批次已核验且未被其他任务共用的 Feral 文件。
 - 用户明确授权启用追新归档：原文件写入 `123盘/追新/<剧名>/`，STRM 写入 `COS/Emby/追新/<剧名>/`，目录缺失时创建、存在时复用。仅在两处写入均成功且已核验后删除对应的 Feral 源文件；任一步失败或无法核验则保留源文件。影片全生命周期管理仍未实现。
 - 用户裁决：新归档的 `<剧名>` 原样使用种子自带的顶层目录名，不使用作品显示名，也不重复套一层种子目录。该策略须写入数据库；历史试跑产物不迁移。
 - 归档执行器从主库读取 `directory_naming=torrent_top_level`；缺失或不支持时不写云端、不清理。文件清单使用相对于 Transmission 下载根目录的路径；若没有顶层目录，或清单横跨多个顶层目录，则暂停归档。顶层目录内的文件名与子目录保留。策略已落生产库，自动归档与清理仍未启用。
@@ -125,6 +136,16 @@
 - 仅替换公网 Web 的页面、配置、路由、仓储文件并重启 PM2 `pt-download`。回滚备份位于 Vultr `/var/tmp/pt-follow-web-backup.GU8drLTZ/previous.tar`；旧版本无 `src/repositories/followUps.js`，回滚应一并移出新增文件。独立投递 worker 未重启；自动归档与清理未启用。
 
 ## 第 4 项归档
+
+- 手动归档批次：追新表与 Feral 的已完成种子精确匹配 21 个，分别为《多喜一家人》12 个、《古乐风华录》3 个、《此刻的生活》6 个。已核对各自 resume 完成标记和清单文件大小，排除非追新任务。生产没有归档台账，且 Vultr 当前补推版本未读取台账。云端可见历史样本只有《古乐风华录》第 8 集，位于 `3Audio` 目录，但实际属于 `4Audio` 的第 5–8 集合集；这不是完整种子归档，不能据此删除种子或清除数据。
+- 已启动一次性手动批次 `kqyuohgqje`，日志为 `/Users/jerry/Library/Application Support/Trae/ModularData/ai-agent/command-execution/e4fccca1b5db73ed433d8ebc0dee6bb8/output.log`。首项《多喜一家人》第 26 集（`1305443`）已开始处理。每个文件按种子目录核对本机 MD5、123 对象和 COS STRM，已存在同名不同内容不覆盖；仅 `torrent-cloud-verified` 可计作整种通过。日志不是生产免补推台账；本批次不执行删除，不修改服务和认证。续做先核对命令和已写对象，避免重复上传。
+- 首轮退出码 `1`：21 种、45 个原片均已在 123 盘通过大小与 MD5 核验；20 个 STRM 已回读，7 个种子双端齐全。剩余 25 个 STRM 先前卡在 OpenList 目录刷新 `500`。复查一个失败目录已返回 `200`；已启动只补 STRM 的续跑 `nrivcxpuka`，不重传原片、不删除 Feral 文件。
+- 续跑退出码 `0`：合并首轮与 `/Users/jerry/Library/Application Support/Trae/ModularData/ai-agent/command-execution/d654f2f16d1dba8a896d84cfd6a9b317/output.log`，按原片 infohash、种子 ID、123 文件 ID 和 COS 目标路径逐项核对，确认 45 个原片、45 个 STRM、21 个种子全部双端核验通过，无失败。归档和补推相关 19 项本地回归也已通过。
+- Vultr 上线：迁移主库台账，并按当前追新规则及 `downloads` 完整哈希校验后事务写入 21 条归档记录（45 个文件）。使用生产数据及新 worker 的代码验证 21 条全部排除，投递尝试为 0；切换至 `/opt/pt-download-follow-up/releases/archive.dyuCBRnh` 后服务正常，台账再次读回一致。保留旧版 `redelivery.zzRkxkvV`；若回滚旧版，旧版不读台账，不得在 Feral 清理后直接回滚。公网 Web 不变，没有启用常驻清理，也未删除 Feral 任务或数据。一次性清理尚待有效的 Transmission 管理渠道及文件归属核验。
+
+- 续做：新增主库 `follow_up_archive_receipts`，保存逐文件路径、大小、MD5 和 123 盘文件 ID；同一核验记录可重复提交，冲突不覆盖。投递 worker 在候选筛选和真正投递前都排除有核验台账的种子。生产必须先确保两个 worker 使用同一主库，再完成迁移后发布。
+- 新增只读 Transmission RPC 完成判定和单轮归档编排。按真实 infohash、完成百分比、剩余字节、逐文件状态和源文件指纹确认，不扫描 `.part`；首轮归档编排强制关闭清理。真实 RPC 只读尝试用现有 Feral SFTP 凭据返回 HTTP 401，未修改认证。还需接入正确的 RPC 凭据、Feral 源指纹和 123/COS 生产适配、发布归档 worker，并另行验收清理。
+- 验证：19 项归档和补推本地测试通过；隔离 MySQL 两种迁移入口幂等并验证台账的重复写入、冲突拒绝及回读。隔离 Fastify 核对发现页下载接口对追新中种子的本地投递返回 409；未覆盖通用 qB 入口或 RSS。未写生产库、未发布或删除文件。
 
 - 历史机制：Transmission 完成脚本曾将整个文件或目录搬入 `private/transmission/downloaded/`，完成日志记录种子哈希及搬运结果。该脚本不写 123 盘、不生成 STRM。
 - 2026-12-06 用户要求停用并删除该脚本，历史数据已搬回 `private/transmission/data/`。后续归档不能再依赖 `downloaded/` 或旧搬运日志识别新完成任务；应以 Transmission 任务及实际文件状态核验。

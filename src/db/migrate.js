@@ -63,6 +63,10 @@ async function ensureIndexes() {
 }
 
 async function main() {
+  if (process.argv.includes('--archive-receipts-only')) {
+    await ensureArchiveReceipts();
+    return;
+  }
   if (process.argv.includes('--archive-policy-only')) {
     await ensureArchivePolicy();
     return;
@@ -70,6 +74,7 @@ async function main() {
   if (process.argv.includes('--follow-up-only')) {
     await ensureFollowUpTables();
     await ensureArchivePolicy();
+    await ensureArchiveReceipts();
     return;
   }
   const sql = fs.readFileSync(path.join(dir, 'schema.sql'), 'utf8');
@@ -85,7 +90,14 @@ async function main() {
   const addedIdx = await ensureIndexes();
   await ensureFollowUpTables();
   await ensureArchivePolicy();
+  await ensureArchiveReceipts();
   console.log(`[migrate] applied ${statements.length} statement(s), ensured ${added} column(s), ${addedIdx} index(es)`);
+}
+
+async function ensureArchiveReceipts() {
+  const sql = fs.readFileSync(path.join(dir, 'follow-up-archive-receipts.sql'), 'utf8');
+  await pool.query(sql);
+  console.log('[migrate] ensured follow-up archive receipts (primary database)');
 }
 
 async function ensureArchivePolicy() {

@@ -40,6 +40,7 @@ function fixture(overrides = {}) {
     lock: (run) => run(),
     isActive: async () => true,
     getTargets: async () => targets,
+    getVerifiedArchiveIds: async () => new Set(),
     getFeralHashes: async (ids, cooldown) => {
       assert.equal(cooldown, 600);
       assert.ok(ids.every((id) => targets.get(id) === 'feral'));
@@ -81,4 +82,13 @@ test('rule cancellation is rechecked before redelivery', async () => {
   const { run, attempts } = fixture({ isActive: async (_, id) => id !== '1' });
   assert.deepEqual(await run(), { pushed: 1 });
   assert.deepEqual(attempts, ['4']);
+});
+
+test('verified archives and archives completed during inventory never dispatch again', async () => {
+  const { run, attempts } = fixture({
+    getVerifiedArchiveIds: async (ids) => new Set(ids.filter((id) => id === '1' || (ids.length === 1 && id === '4'))),
+    inspectMissing: async () => new Set(['2']),
+  });
+  assert.deepEqual(await run(), { pushed: 1 });
+  assert.deepEqual(attempts, ['2']);
 });

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { config } from '../config.js';
 import { CATEGORIES, searchBySource, downloadCandidate, listFacets, listPeople } from '../services/discover.js';
-import { cancelFollowUps, listFollowUps, prepareFollowUp, saveFollowUp } from '../repositories/followUps.js';
+import { cancelFollowUps, isFollowUpActive, listFollowUps, prepareFollowUp, saveFollowUp } from '../repositories/followUps.js';
 
 const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../public/discover.html');
 
@@ -123,6 +123,16 @@ export default async function discoverRoutes(app) {
       req.body ?? {};
     if ((target ?? 'local') === 'local' && !config.discover.localDownloadEnabled) {
       return reply.code(400).send({ ok: false, error: '本机下载已禁用（该部署未接入 qBittorrent）' });
+    }
+    if ((target ?? 'local') === 'local' && /^[1-9]\d{0,63}$/.test(String(torrentId))) {
+      try {
+        if (await isFollowUpActive('mteam', String(torrentId))) {
+          return reply.code(409).send({ ok: false, error: '追新中的种子只能投递到 Feral' });
+        }
+      } catch (err) {
+        req.log.error({ err }, '核对追新下载目标失败');
+        return reply.code(503).send({ ok: false, error: '暂时无法核对追新状态，请稍后重试' });
+      }
     }
     try {
       return await downloadCandidate({
