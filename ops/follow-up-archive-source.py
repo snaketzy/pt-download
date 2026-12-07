@@ -2,6 +2,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -18,7 +19,7 @@ def api(route, body=None, token=None):
         body = json.dumps(body).encode()
     request = urllib.request.Request('https://open-api.123pan.com' + route, body, headers)
     with urllib.request.urlopen(request, timeout=40) as response:
-        value = json.load(response)
+        value = json.loads(response.read().decode('utf-8'))
     if value.get('code') != 0:
         raise RuntimeError('123pan {} code {}'.format(route.split('?')[0], value.get('code')))
     return value.get('data') or {}
@@ -42,7 +43,7 @@ def find(parent, name, token):
 
 def file_id(row):
     value = str(row.get('fileID', row.get('fileId')))
-    if not value.isascii() or not value.isdecimal() or not 1 <= len(value) <= 19 or value[0] == '0':
+    if not re.fullmatch(r'[1-9][0-9]{0,18}', value):
         raise RuntimeError('Invalid 123pan ID')
     return value
 
