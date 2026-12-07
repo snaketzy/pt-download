@@ -92,7 +92,7 @@ export async function archiveFollowUp(manifest, adapters) {
   const verified = [];
   for (const file of plan.files) {
     const fileId = checkedPanFile(await readPanFile(file.panPath), file);
-    const body = file.strmPath ? strmBody(await signedPlaybackUrl(fileId), fileId) : null;
+    const body = file.strmPath ? strmBody(await signedPlaybackUrl(fileId, file), fileId) : null;
     verified.push(Object.freeze({ ...file, fileId, body }));
   }
 

@@ -38,6 +38,17 @@ test('read-only Transmission RPC negotiates its session with exact hash filterin
   assert.equal(requests, 2);
 });
 
+test('Transmission WebUI supports Basic Auth with an empty username', async () => {
+  const read = createTransmissionArchiveReader({
+    rpcUrl: 'https://example.com/transmission/rpc', username: '', password: 'example',
+    fetchRpc: async (_, req) => {
+      assert.equal(req.headers.authorization, `Basic ${Buffer.from(':example').toString('base64')}`);
+      return Response.json({ result: 'success', arguments: { torrents: [task] } });
+    },
+  });
+  assert.deepEqual(await read([infoHash]), [task]);
+});
+
 test('incomplete or unwanted files never reach fingerprinting', async () => {
   const input = { torrentId: '1', infoHash, downloadRoot, fingerprint: () => assert.fail('unexpected fingerprint') };
   assert.equal(await completedArchiveManifest({ ...input, task: { ...task, percentDone: 0.99 } }), null);

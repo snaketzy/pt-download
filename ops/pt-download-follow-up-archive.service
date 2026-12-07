@@ -1,0 +1,20 @@
+[Unit]
+Description=PT Download follow-up archive worker (keeps Feral sources)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/pt-download-follow-up-archive/current
+EnvironmentFile=/opt/pt-download-follow-up-archive/archive.env
+Environment=DOTENV_CONFIG_PATH=/opt/pt-download/.env
+ExecStart=/usr/bin/node ops/follow-up-archive-worker.mjs
+Restart=on-failure
+RestartSec=30s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

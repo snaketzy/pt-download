@@ -7,7 +7,8 @@ const FIELDS = ['hashString', 'downloadDir', 'percentDone', 'leftUntilDone', 'er
 export function createTransmissionArchiveReader({ rpcUrl, username, password, fetchRpc = fetch }) {
   const endpoint = new URL(rpcUrl);
   if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash || endpoint.search
-      || !endpoint.pathname.endsWith('/transmission/rpc') || !username || !password) {
+      || !endpoint.pathname.endsWith('/transmission/rpc') || typeof username !== 'string'
+      || username.includes(':') || typeof password !== 'string' || !password) {
     throw new Error('Transmission archive reader requires an authenticated HTTPS RPC endpoint');
   }
   const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
